@@ -793,3 +793,339 @@ void customer(void) {
 Operations on `waiting` are protected by `mutex`; `customers` carries the number of waiting customers and serves as the barber's sleep queue; `barbers` synchronizes the customer with the barber after a chair has been secured. Signalling a semaphore inside the critical section is safe because `up` does not block, and the haircut itself is done outside the lock.
 
 The three classic problems are templates: the bounded buffer combines resource counting with mutual exclusion, the dining philosophers illustrate deadlock avoidance, and the sleeping barber models a server with a limited waiting room.
+
+== Deadlocks
+
+Buzz words: _Deadlock, starvation, resource allocation graph (RAG), wait-for graph (WFG), ostrich algorithm, deadlock prevention, deadlock avoidance, safe state, Banker's algorithm, deadlock detection, deadlock recovery, livelock, atomicity violation, order violation._
+
+A set of processes is *deadlocked* when each process in the set is waiting for an event that only another process in the set can cause. Deadlock arises when processes compete for limited resources or when they are incorrectly synchronized. The canonical case is two threads that each acquire one of two locks and then request the other:
+
+```
+Process P: acquire(A); acquire(B); ... release(B); release(A);
+Process Q: acquire(B); acquire(A); ... release(A); release(B);
+```
+
+If P takes A and Q takes B before either takes its second lock, each waits forever for a lock the other holds. The same pattern appears with semaphores: `P(S); P(Q)` in one thread against `P(Q); P(S)` in another.
+
+Deadlock is not *starvation* (indefinite postponement). A starved process could logically proceed — the system simply keeps giving the CPU or the resource to others, as when a writer waits behind a continuous stream of readers. A deadlocked process cannot proceed at all until another member of the cycle acts. Deadlock implies starvation, but starvation does not imply deadlock.
+
+=== Resources
+
+A *resource* is anything a process needs: CPU time, memory, disk space, I/O devices, files, locks, database records. Resources differ along several axes, and the differences decide which deadlock techniques apply.
+
+#table(columns: (auto, auto, auto),
+  [*Axis*], [*Kinds*], [*Examples*],
+  [Reuse], [serially reusable: acquire, use, release], [CPU, memory, disk, I/O devices, files],
+  [], [consumable: create, acquire, use up], [messages, buffers of information, interrupts],
+  [Preemption], [preemptible / non-preemptible], [CPU / tape drive, printer],
+  [Sharing], [shared / dedicated], [read-only file / printer],
+  [Nature], [hardware / software], [disk / database record])
+
+A consumable resource ceases to exist after use, so it is never released; a serially reusable one returns to the pool. Non-preemptible resources are the ones that make deadlock painful, because the OS cannot simply take them back.
+
+=== Necessary Conditions
+
+Four conditions must hold simultaneously for a resource deadlock; together they are necessary and sufficient.
+
++ *Mutual exclusion*: a resource is held exclusively by one process.
++ *Hold and wait*: a process holds at least one resource while waiting for another.
++ *No preemption*: a resource is released only voluntarily by its holder, after it has finished with it.
++ *Circular wait*: a cycle of processes exists in which each holds a resource requested by the next.
+
+Breaking any one condition rules out deadlock, which is the idea behind prevention.
+
+Deadlock can be represented by a *resource allocation graph (RAG)*. Vertices are processes $P$ (circles) and resources $R$ (rectangles, with one dot per unit); an edge $P_i -> R_j$ is a request, and $R_j -> P_i$ means $R_j$ is allocated to $P_i$.
+
+#figure(image("imgs/rag.png"), caption: [Resource allocation graphs: (a) R is allocated to A, (b) B requests S, (c) the cycle D -> U -> C -> T -> D])
+
+If the RAG has no cycle, deadlock cannot exist. A cycle is necessary but not sufficient when a resource type has several units: the cycle may be broken by a unit held elsewhere and released later. When every resource has a single unit, a cycle is necessary and sufficient, and the graph collapses to a *wait-for graph (WFG)* whose vertices are only processes: $P_i -> P_j$ means $P_i$ waits for a resource held by $P_j$. A cycle in the WFG is exactly a deadlock.
+
+=== The Ostrich Algorithm
+
+The cheapest strategy is to ignore deadlock: pretend the problem does not exist and reboot if the system hangs. The rationale is economic. Prevention, avoidance and detection all add overhead to every resource request, while deadlock is rare in a general-purpose system. If the common path matters more than the rare failure, the overhead is not worth paying. UNIX and Windows largely take this attitude and leave the obvious lock-order inversions to programmers.
+
+=== Deadlock Prevention
+
+*Prevention* makes deadlock impossible by ensuring that at least one necessary condition can never hold. Each condition suggests one attack.
+
+- *Mutual exclusion*: make resources sharable. A printer can be *spooled*: processes write to spool files and only the spooler daemon touches the printer, so the printer is no longer mutually exclusive. Read-only files can be shared directly. Most resources cannot be made sharable without changing their semantics.
+- *Hold and wait*: require a process to request everything it needs before it starts, or to release everything before requesting more. *Two-phase locking* is the database version: a growing phase acquires all needed locks one at a time, giving everything up and retrying if one is unavailable; once all are held, a shrinking phase performs the work and releases them. It is deadlock-free but needs advance knowledge, lowers utilization, and can starve a process that keeps losing the retry race.
+- *No preemption*: let the OS take a resource away from its holder. This is costly and often impossible — a half-written file or half-printed page cannot always be undone. *Virtualization* helps: a virtual printer (a spool) can be reassigned, and a CPU is already preemptible.
+- *Circular wait*: impose a global order on resource types and require requests in increasing order. A process holding $R_i$ may request only $R_j$ with $j > i$; a cycle would need an edge from a higher-numbered resource back to a lower-numbered one, which the rule forbids. This is the most practical prevention technique. The degenerate version is to hold only one resource at a time, releasing it before requesting the next.
+
+#table(columns: (auto, auto),
+  [*Condition*], [*How to break it*],
+  [Mutual exclusion], [spool everything, or share read-only resources],
+  [Hold and wait], [request all resources initially, or release all before requesting more],
+  [No preemption], [virtualize the resources, then take them away],
+  [Circular wait], [number the resources and request them in order])
+
+Prevention works, but it is restrictive: requesting everything up front and forbidding preemption both sacrifice concurrency and device utilization. In practice, total resource ordering is the technique that survives.
+
+=== Deadlock Avoidance
+
+*Avoidance* imposes weaker conditions: deadlock remains possible, but the system steers around it by controlling each allocation. The price is knowledge — every process must declare its maximum claim for each resource in advance.
+
+A state is *safe* if there is some order in which every process can run to completion even if each suddenly requests its remaining maximum claim. From a safe state the system can guarantee that all processes finish. An *unsafe* state is not necessarily deadlocked; it merely lacks the guarantee, and some later request may lead to deadlock. Avoidance grants a request only if the resulting state is still safe; otherwise the requester waits, even when the resources are currently free.
+
+The geometric picture is the *resource trajectory*. Each axis counts instructions executed by one process, so a point is a joint state and executing an instruction moves the point right or up. The shaded regions are joint states in which the two processes hold conflicting resources; a scheduler that admits allocations without looking ahead can drive the trajectory into one.
+
+#figure(image("imgs/rtraj.png"), caption: [Resource trajectories of two processes competing for a printer and a plotter; the shaded regions are conflicting holdings])
+
+The classic algorithm is the *Banker's algorithm* (Dijkstra, 1965). The bank has a fixed capital (the resources) and each customer (process) has a credit limit (maximum claim). A loan (allocation) is granted only if the bank can still satisfy every customer's remaining claim in some order; otherwise the customer waits. This is precisely the safety test.
+
+Let there be $n$ resource types and $m$ processes. The state keeps `Max[i][j]` (declared claim), `Allocation[i][j]` (held), `Need[i][j] = Max[i][j] - Allocation[i][j]`, and the vector `Available[j]`. The safety check searches for a completion order:
+
+```
+Work = Available; Finish[i] = false for all i;
+while (exists i with !Finish[i] and Need[i] <= Work) {
+  Work = Work + Allocation[i];   // i finishes and returns everything
+  Finish[i] = true;
+}
+safe iff Finish[i] is true for every i;
+```
+
+A request `Request[i]` is granted only if it is within `Need[i]` and within `Available`, and the state after the tentative allocation is still safe; otherwise the process waits and the old state is restored.
+
+For example, with `Total = (10, 5, 5)` and `Available = (3, 3, 2)`:
+
+#table(columns: (auto, auto, auto, auto),
+  [*Process*], [*Allocation*], [*Max*], [*Need*],
+  [P0], [(0, 1, 0)], [(7, 5, 3)], [(7, 4, 3)],
+  [P1], [(2, 0, 0)], [(3, 2, 2)], [(1, 2, 2)],
+  [P2], [(3, 0, 0)], [(9, 0, 2)], [(6, 0, 2)],
+  [P3], [(2, 1, 1)], [(2, 2, 2)], [(0, 1, 1)],
+  [P4], [(0, 0, 2)], [(4, 3, 3)], [(4, 3, 1)])
+
+Suppose P1 requests `(1, 0, 2)`. The request is within its need and within `Available`, so the OS pretends to grant it: `Available` becomes `(2, 3, 0)` and P1's need becomes `(0, 2, 0)`. P1 can now finish, returning `(3, 0, 2)` and raising `Available` to `(5, 3, 2)`; then P3 finishes, then P4, then P2, then P0. The order P1, P3, P4, P2, P0 completes every process, so the request is safe and is granted. Had the check failed, P1 would have been made to wait even though the resources were free.
+
+Banker's algorithm is conservative and depends on assumptions that general-purpose systems rarely meet: fixed process population, known maximum claims, and processes that eventually release everything. It is therefore mostly a theoretical benchmark, though the safety test reappears in real resource managers.
+
+=== Detection and Recovery
+
+When neither prevention nor avoidance is used, the system must *detect* deadlock and *recover* from it. Detection traverses the resource graph looking for cycles; recovery breaks the cycle.
+
+With one unit of each resource, detection is cycle detection in the WFG. A depth-first search keeps the current path in a list $L$ and marks arcs as it follows them; if the next node already appears in $L$, the graph contains a cycle, with the repeated node closing it. If a node has no unmarked outgoing arc, the search backtracks. The algorithm is run from each node, or incrementally as requests arrive.
+
+#figure(image("imgs/detect.png"), caption: [Detection: (a) a resource graph and (b) the cycle D -> T -> E -> V -> G -> U -> D extracted from it])
+
+With multiple units per resource type, a cycle is necessary but not sufficient, because units held by processes outside the cycle may break it. Detection then uses a matrix reduction similar to the Banker's safety check, based on the resources each process currently requests rather than on its maximum claim.
+
+Detection is expensive — it touches many processes and resources — so a system runs it only when the cost is justified: on every request (too costly), periodically, or after a request has waited too long. VMS ran detection when a resource request timed out.
+
+Recovery has two families:
+
+- *Abort processes.* Aborting all deadlocked processes is simple but discards work. Aborting one at a time and re-running detection after each abort is gentler but repeatedly pays for detection.
+- *Preempt resources.* Take a resource from a victim and give it to another process. This requires choosing the victim and rolling it back to a checkpoint (or restarting it), and the victim must not be starved by always being chosen. Some resources, such as a partly printed page, cannot be recovered at all.
+
+Victim selection typically weighs priority, CPU time consumed, time still needed, resources held, whether the process is interactive or batch, and how many times it has already been rolled back.
+
+=== Communication Deadlocks and Livelock
+
+Not every deadlock is a resource deadlock. Two processes can each send a request and then block waiting for the other's reply; neither answers, so both wait forever. A lost reply produces the same state. Communication deadlocks are handled with timeouts and retransmission, sequence numbers to reject duplicates, and protocols that do not wait for a reply while holding an unresolved request. A communication system can still suffer ordinary resource deadlock when the scarce resource is buffer space or a connection.
+
+A *livelock* is different: processes are not blocked, but they keep changing state in response to one another and make no progress. A polite lock protocol that releases everything and retries after a fixed delay livelocks when two processes repeatedly collide in lockstep; randomized exponential backoff breaks the symmetry. A real example is `fork` with 100 process-table slots: ten programs each need twelve children, and after each has made nine, the ten originals plus ninety children fill the table. All ten originals then keep forking, failing and retrying forever.
+
+=== Other Concurrency Bugs
+
+Deadlock is only one failure mode of concurrency. A study of MySQL, Apache, Mozilla and OpenOffice found 74 non-deadlock bugs against 31 deadlock bugs, and 97% of the non-deadlock bugs were either *atomicity violations* or *order violations*.
+
+#table(columns: (auto, auto, auto),
+  [*Bug*], [*What goes wrong*], [*Typical fix*],
+  [Atomicity violation], [a check and the action it guards are not atomic; another thread changes the state in between], [hold a lock across the whole check-and-act sequence],
+  [Order violation], [code assumes A happens before B, but the order is not enforced], [a condition variable or flag that makes one side wait for the other])
+
+The MySQL example checks `thd->proc_info` and then calls `fputs` on it; another thread can set `proc_info = NULL` between the check and the call, so the check-then-use is not serializable. The fix is one lock around both the test and the `fputs`.
+
+The Mozilla example creates `mThread` in `init()` and reads `mThread->State` in the new thread; if the new thread runs before the assignment is visible, it dereferences an uninitialized pointer. The fix initializes `mThread`, sets `mtInit = 1` and signals a condition variable under a mutex; the reader waits on `while (mtInit == 0)` before touching `mThread`.
+
+The four strategies form a ladder: ignore (cheapest, unsafe), prevent (remove a condition, restrictive), avoid (check every allocation, needs maximum claims), and detect and recover (pay only when deadlock happens). Real systems mix them — a total lock order in the kernel, timeouts at the application level, and the ostrich algorithm for the rest.
+
+== File Systems
+
+Buzz words: _File, directory, inode, hard link, symbolic link, contiguous/linked/indexed allocation, superblock, mounting, buffer cache, write-back._
+
+A *file system* is the part of the OS that turns secondary storage into *files*: named, persistent byte streams. It implements the file abstraction, organizes files into *directories*, allows data to be *shared*, and *protects* it from unwanted access. Doing so means hiding the mess of real disks — bad blocks, missed seeks, varied geometry — behind a stable interface.
+
+The OS can expose storage at three levels: the *physical disk* (surface, cylinder, sector), the *logical disk* (a linear array of blocks), and the *logical file* (bytes or records). Most software only ever sees the last one.
+
+=== Physical Disks
+
+A magnetic disk has one or more *platters*, each with two *surfaces*. A surface is divided into concentric *tracks*; each track is divided into *sectors* (512 B historically, 4 KiB on modern drives). The set of tracks at the same radius on all surfaces is a *cylinder*. An *arm* carries the *heads*; all heads move together, so moving between surfaces of the same cylinder is free, while moving between cylinders costs a seek.
+
+#figure(image("imgs/disk.png"), caption: [Disk geometry: platters, surfaces, tracks, sectors, cylinders, arm and heads])
+
+Three steps determine the cost of a request:
+
+#table(columns: (auto, 1fr, auto),
+  [*Step*], [*What it does*], [*Dominated by*],
+  [Seek], [moves the arm to the right cylinder], [mechanical inertia],
+  [Rotation], [waits for the sector to pass under the head], [rotation rate],
+  [Transfer], [streams bits through the controller to the host], [areal density])
+
+Seek and rotation are mechanical and improve slowly; transfer rate improves quickly with areal density. This asymmetry is why random I/O is so much more expensive than sequential I/O. A 7200 RPM disk makes one revolution in $60 / 7200 approx 8.3$ ms, so the average rotational delay is about 4.2 ms; adding an 8.5 ms average seek gives a random 4 KiB read a cost of about 13 ms, while the same disk streams sequentially at more than 150 MB/s.
+
+Because seeks dominate, the OS keeps a queue of pending disk requests and *schedules* them: FCFS is fair but does no reordering; SSTF serves the nearest cylinder first and can starve distant requests; SCAN sweeps the arm back and forth like an elevator; C-SCAN always sweeps in one direction for more uniform waiting times. On modern drives the firmware knows the physical layout better than the OS and reorders requests itself, so OS scheduling matters mainly for servers with deep queues.
+
+*SSDs* remove the mechanical parts: no seek, no rotation, so the gap between random and sequential access shrinks. They still expose a logical-block interface (SATA, or PCIe/NVMe for higher throughput), and file systems mostly work unchanged; internal flash translation and wear leveling hide physical placement, so disk-layout heuristics may no longer help. *Non-volatile memory* (phase-change memory, spin-transfer torque memory, resistive memory) goes further: it is byte-addressable and persistent at near-DRAM speed, unlike page-granular SSDs, and may eventually change OS interfaces rather than just the device underneath them.
+
+=== Files
+
+A file is a *logical unit of information created by a process*. It has contents and metadata: size, owner, protection, timestamps, and a type. The metadata is kept by the file system, not inside the data stream.
+
+The *type* can be encoded in the name or in the contents. Windows uses the extension (`.exe`, `.jpg`); Unix records a type in the inode and recognizes common formats by *magic numbers* at the start of the file, or by a `#!` line for scripts. From the file system's point of view the important types are *regular files*, *directories*, *character special files* (serial devices such as terminals, printers and networks), and *block special files* (disks). Unix represents the last two as device nodes; Windows hides devices behind a different namespace.
+
+A file can also have an internal *structure*: (a) an unstructured sequence of bytes, (b) a sequence of fixed-length records, or (c) a tree of records with a key field. Unix chooses (a), which is maximally flexible; record and tree structures are built by applications or libraries (databases) on top.
+
+The basic operations are similar in every system, though the names differ:
+
+#table(columns: (auto, auto, auto),
+  [*Operation*], [*Unix/Linux*], [*Windows*],
+  [create/open], [`open` with `O_CREAT`, or `creat`], [`CreateFile` with `CREATE` or `OPEN`],
+  [read/write], [`read`, `write` on a file descriptor], [`ReadFile`, `WriteFile` on a handle],
+  [seek], [`lseek`], [`SetFilePointer`],
+  [flush], [`fsync`], [`FlushFileBuffers`],
+  [close], [`close`], [`CloseHandle`],
+  [delete], [`unlink`], [`DeleteFile`],
+  [link], [`link`, `symlink`], [`CreateHardLink`, `CreateSymbolicLink`])
+
+`open` returns a small integer *file descriptor*; later operations use it instead of repeating the path walk. Windows uses a *handle* and separates creation from opening.
+
+*Access methods* describe how bytes are addressed: sequential (read in order), direct or random (seek to a block or byte), record (fixed or variable records by number), and indexed (look up a record by a key through an index). Unix and Windows expose a byte stream with a per-open file offset; random access is `lseek` plus `read`, and record or indexed access is left to libraries.
+
+=== Directories and Path Names
+
+Directories do two jobs: they give users a structured way to organize files, and they give the file system a *naming* layer that separates logical names from physical placement. Most systems use a *hierarchical* directory tree with a single root, plus a *current working directory* so that relative names resolve against it; absolute names start at the root.
+
+#figure(image("imgs/directory-tree.png"), caption: [A hierarchical directory system: the root, user directories, subdirectories and files])
+
+A directory is a *file* whose contents are a list of entries, each pairing a *name* with a *location*. In Unix the location is an *inode number*; the list is usually unordered (the `ls` program sorts it; `ls -U` shows the raw order). Because a directory is stored as an ordinary file, the file system only needs one kind of storage unit; directories have inodes too.
+
+Path name translation turns `/one/two/three` into an inode:
+
++ Open the root directory. Its inode is found from a fixed location (the superblock).
++ Search the root's data blocks for `one`; the entry gives the inode number of `one`.
++ Read that inode, follow its block pointers to the directory data, and search for `two`.
++ Repeat for `three`, then open the inode found.
+
+Each component can cost a disk read, so systems cache recent lookups (the *directory entry cache*). Prefix caching helps because `/a/b`, `/a/bb` and `/a/bbb` share `/a`. This cost is also why `open` is separate from `read`/`write`: the path is resolved once, and the returned descriptor carries the inode and offset.
+
+=== Sharing and Protection
+
+Sharing raises the *semantics of concurrent access*: what does a reader see while another process writes, and what happens when two processes open the same file for writing? Unix's answer is that reads and writes are not automatically serialized; processes must use locks or atomic operations if they need consistency. The file offset is per open file description, so independent opens do not share a position, while `fork` shares it.
+
+*Protection* answers who may perform which action on which object. The two classic representations are mirror images:
+
+#table(columns: (auto, auto, auto),
+  [*Scheme*], [*Stored with*], [*Trade-off*],
+  [Access control list (ACL)], [each object: subjects and their permitted actions], [easy to grant and revoke; grows with the number of sharers],
+  [Capability], [each subject: objects and permitted actions], [easy to transfer, like a key; revoking requires finding every holder])
+
+Unix compresses its ACL into the nine mode bits `rwx` for owner, group and others; groups keep the list short, and extended ACLs add per-user entries. The superuser `root` bypasses checks, which is powerful and dangerous; Windows' Administrator is equivalent, and UAC exists to avoid running every command with those rights.
+
+=== File System Layout
+
+A file system divides the disk into fixed-size *blocks* (typically 4 KiB), set at format time and independent of the physical sector size. Files are allocated in whole blocks, so a 4001-byte file occupies one 4 KiB block: the waste inside the last block is *internal fragmentation*. Gaps left between allocated regions are *external fragmentation*.
+
+Four kinds of blocks appear on disk:
+
+- the *master block* (superblock), at a fixed, replicated location, which stores the file system parameters and the location of the root inode;
+- *bitmap blocks*, with separate bitmaps tracking free data blocks and free inode blocks;
+- *inode blocks*, holding the inode table;
+- *data blocks*, holding file and directory contents.
+
+Only data blocks store user data; everything else is metadata. The superblock is the anchor for every path lookup, and the bitmaps are cached in memory because allocation happens constantly.
+
+The block size is a trade-off: large blocks reduce pointer and seek overhead and improve sequential throughput, but waste more space per small file; small blocks waste less but need more metadata and more I/O per byte.
+
+=== Block Allocation
+
+The central question is how to find all the blocks of a file. Three schemes cover the design space:
+
+#figure(image("imgs/allocations.png"), caption: [Finding a file's blocks: contiguous (top), linked (middle) and indexed (bottom); the yellow block is the index block])
+
+*Contiguous allocation* stores a file in one run. The directory records the start block and the length, so block $i$ is at $"start" + i$. Sequential and random access are both fast, and the metadata is tiny. The problems are growth and fragmentation: a file cannot grow past the next file without being moved, and deleting files leaves holes that may be too small for a new file. Compaction can reclaim them but is expensive. This is the disk analogue of contiguous memory allocation.
+
+*Linked allocation* makes each block point to the next, so the directory only stores the first block. Files can grow anywhere and fill gaps, so external fragmentation disappears. Sequential access is fine, but random access requires walking the chain, and each hop may be a disk read; a single damaged pointer also loses the rest of the file. FAT keeps the next pointers in a separate table that can be cached, which removes the per-block seek but not the traversal cost.
+
+*Indexed allocation* puts all the pointers in an *index block*; the directory points to the index, and the index points to the data blocks. After one index read, every block location is known, so random access is fast and gaps can still be filled. The cost is an extra block for small files and multiple index blocks (or a hierarchy of them) for large files.
+
+An *extent* generalizes the contiguous idea: a file is a list of `(start, length)` runs rather than a list of individual blocks. Extents compress metadata and keep runs contiguous; ext4, JFS, btrfs and NTFS (which calls them *runs*) use them.
+
+=== Inodes
+
+Unix implements indexed allocation with an *inode* (index node). Each inode contains 15 block pointers: 12 *direct* pointers, then one *single indirect*, one *double indirect* and one *triple indirect* pointer. An indirect pointer points to a block full of pointers; a double indirect pointer points to a block of pointers to pointer blocks, and so on.
+
+#figure(image("imgs/inode.png"), caption: [The inode and its 12 direct plus single, double and triple indirect block pointers; the left side shows file descriptors and the shared open file description])
+
+With 4 KiB blocks and 4-byte pointers, one block holds 1024 pointers:
+
+#table(columns: (auto, auto, auto),
+  [*Part*], [*Pointers*], [*Data reachable*],
+  [12 direct], [12], [48 KiB],
+  [single indirect], [1024], [4 MiB],
+  [double indirect], [$1024^2$], [4 GiB],
+  [triple indirect], [$1024^3$], [4 TiB])
+
+The maximum file size is the sum, about 4.004 TiB. The design deliberately favors small files: most files fit in the direct pointers at no indirection cost, while large files pay extra reads only for their high blocks. A 32-bit block number limits the volume to $2^32$ blocks, or 16 TiB at 4 KiB; the number of inodes is fixed at format time and limits the file count. Modern ext4 uses extents and 48-bit block numbers, so these figures are the classic ones.
+
+The inode also stores the metadata: mode and type, owner uid/gid, size in bytes and allocated blocks, timestamps (created, modified, accessed, inode changed), link count and the block pointers. `stat()` returns this; `ls -l` is a formatted `stat`.
+
+Directories are *not* inodes. A directory is a file, so it has an inode describing where its data blocks are; those data blocks contain entries mapping names to inode numbers. Every file and directory has an inode, but the name lives in the parent directory, not in the inode.
+
+The figure also shows the *open file description*: a process's file-descriptor table points to a system-wide open file description holding the current offset, access mode and inode pointer. `fork` copies the descriptor table, so parent and child share the description and thus the offset; two independent `open` calls create two descriptions with independent offsets.
+
+=== Hard and Soft Links
+
+A name is just a directory entry, so a file can have several. A *hard link* (`ln old new`) adds another directory entry pointing to the *same inode* and increments its link count. A *symbolic (soft) link* (`ln -s old new`, `symlink()`) creates a new inode of type "symbolic link" whose data is the target path string; path translation restarts when it reaches that inode.
+
+#table(columns: (auto, auto, auto),
+  [], [*Hard link*], [*Soft link*],
+  [Same inode?], [yes], [no, the link has its own inode],
+  [Cross file systems?], [no, inode numbers are local], [yes, the target is just a path],
+  [Cost], [one directory entry], [an inode, a data block and a second path walk],
+  [Delete the original name], [file survives through the other name], [link dangles],
+  [Link to a directory?], [no], [yes])
+
+Hard links to directories are forbidden because they would turn the directory tree into a graph. With a hard link from an ancestor into a descendant, a directory would point back to an ancestor, so `cd` could descend forever and `..` would no longer identify a unique parent; a file could also have several equally valid paths. Symbolic links to directories are allowed because they are resolved as names and can be detected and refused by tools that walk the tree. The entries `.` and `..` are ordinary hard links to the directory itself and its parent, created by the file system.
+
+Deleting a name calls `unlink()`, which removes the directory entry and decrements the inode's link count. If the count is still positive, the file remains under its other names. When it reaches zero the data blocks and the inode are freed (their bitmap bits are cleared); the data itself is not erased. If the file is still open, the entry disappears but the blocks stay allocated until the last descriptor is closed.
+
+=== Creating, Renaming and Deleting
+
+Creating a file allocates and initializes an inode (owner, mode, timestamps), sets its bit in the inode bitmap, and adds a directory entry mapping the new name to that inode. Data blocks are allocated lazily as the file is written, updating the inode's pointers and the data bitmap; pre-allocating extents keeps a growing file contiguous.
+
+Renaming is cheaper than the naive copy-and-delete: `rename()` adds a directory entry for the new name pointing to the same inode and removes the old entry. Only directory blocks change; the file's data and inode stay put. On POSIX systems the operation is atomic, so a concurrent reader sees either the old name or the new one, never neither; renaming across file systems is not possible because the inode cannot move between them.
+
+Deleting has already been described: remove the entry, decrement the count, free on zero.
+
+=== Partitions and Mounting
+
+A disk can hold several file systems, each in a *partition*. The *MBR* (master boot record) in the first sector contains boot code and a partition table; each partition then begins with its own file system and superblock. GPT is the modern replacement for the partition table.
+
+*Mounting* assembles the partitions into one global namespace. One file system is mounted at `/`; others are attached to empty directories (mount points), such as `/home`. Opening `/home/user/file` starts translation in the root file system, and when it reaches the mount point it continues in the mounted file system's root. The mount table records these attachments. The seams are mostly invisible, except that a hard link cannot cross a mount point because it cannot cross file systems.
+
+=== Caching
+
+Disk accesses are slow, so the OS caches file blocks in memory in the *file buffer cache*, shared by all processes. Reads that hit the cache avoid the disk entirely, and even a small cache captures a lot of locality. The cache competes with virtual memory for physical pages; both use LRU-like replacement, and Linux later unified the buffer cache with the page cache.
+
+Writes normally go to the cache and are flushed later (*write-back caching*). The OS keeps a queue of dirty blocks and writes them out periodically (historically every 30 seconds); repeated writes to the same block coalesce into one I/O, and a temporary file deleted before the flush never reaches the disk. The price is that a crash can lose the last 30 seconds of writes. `fsync()` forces a file's data to stable storage for applications that cannot accept this. Write-through caching, which waits for the disk on every write, is safer but much slower.
+
+*Read-ahead* exploits sequential access: when a process reads block $n$, the file system also fetches block $n + 1$, overlapping I/O with computation. The prefetched block is in the cache by the time it is needed. Read-ahead pays off only if the file's blocks are actually contiguous, which is one reason allocation policy tries to keep them so.
+
+=== Workload
+
+Measurements of real file systems (the FAST '07 five-year study) show a consistent shape:
+
+#table(columns: (auto, auto),
+  [*Observation*], [*Design consequence*],
+  [most files are small, around 2 KB], [direct pointers and small-file fast paths matter most],
+  [average file size is growing, near 200 KB], [indirect blocks must still be efficient],
+  [most bytes live in a few large files], [large-file throughput dominates capacity use],
+  [a file system holds around 100K files], [inode count and directory lookup cost matter],
+  [disks are about half full], [allocation has slack; fragmentation is tolerable],
+  [most directories have 20 or fewer entries], [linear directory search is usually fine])
+
+These numbers explain the inode layout and why file systems tolerate simple, linear directories: the common case is many small files in small directories, while a few large files consume most of the bytes.
+
+The whole structure is a chain of mappings: a path name selects a directory entry, the entry selects an inode, the inode selects data blocks, and the buffer cache hides the disk behind the whole chain. Links add names to inodes, mounting splices file systems into one namespace, and allocation policy balances the three competing goals of sequential speed, random access and space efficiency.

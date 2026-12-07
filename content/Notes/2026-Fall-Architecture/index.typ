@@ -652,3 +652,100 @@ Three decisions define a coherence design:
 + *cache type*: write-through or write-back, multi-level support and inclusion policy;
 + *mechanism*: bus snooping or directory;
 + *protocol*: invalidation or update on a write, and the state set (MSI, MESI, MOESI, MESIF).
+
+== Non-Volatile Memory
+
+SRAM and DRAM are *volatile*: once the power is removed, the stored charge disappears. A *non-volatile memory* (NVM) instead holds its state with no power, so it can serve as storage or as a persistent tier of the memory hierarchy.
+
+The first floating-gate memory, the basis of flash, was demonstrated by Dawon Kahng in 1967; flash followed from Fujio Masuoka in 1980. The conventional hierarchy separates MOS memory into RAM (SRAM, DRAM) and ROM (mask ROM, PROM, EPROM, EEPROM and NAND/NOR flash). Newer technologies replace charge storage with a material state: *PCM* uses the phase of a chalcogenide, *MRAM* the magnetization of a magnetic tunnel junction, and *FeRAM* the polarization of a ferroelectric. Because these can be both persistent and fast, they are candidates for *storage-class memory* (SCM), a level between DRAM and storage. The requirements are scalability, reliability, long endurance, several programmable resistance states and low device-to-device variation.
+
+=== Resistance as a bit
+
+In a resistive NVM, a cell is a programmable resistor and the bit is its resistance. Low resistance is logic 0 and high resistance is logic 1. *Programming* drives the material from low to high resistance, and *erasing* drives it back.
+
+Resistance is a relative quantity, so a read needs a *reference*. A small voltage is applied and the current is sensed: a high current means low resistance (0), a low current means high resistance (1). The bias must be small enough not to disturb the stored state.
+
+=== Flash
+
+#figure(image("imgs/nvm-flash-cell.png", width: 100%), caption: [A floating-gate flash cell. Programming raises the control gate to about 20 V and drives electrons into the floating gate by Fowler–Nordheim tunneling.])
+
+A flash cell is a MOSFET with a *floating gate* (FG) between the control gate and the channel, surrounded by insulator. The stored bit is the amount of charge trapped in the FG.
+
+- *Program.* The control gate is raised to about 20 V while the substrate is grounded. The field across the thin insulator is strong enough for *Fowler–Nordheim (FN) tunneling*, and electrons pass into the FG. The negative charge raises the cell's threshold voltage, so the cell is harder to turn on: high resistance, logic 1.
+- *Erase.* The bias is reversed: control gate at 0 V, substrate at about 20 V. Electrons tunnel out of the FG, the threshold falls, and the cell conducts: low resistance, logic 0.
+- *Read.* With the control gate at 0 V and a small drain bias (about 1 V), a programmed cell stays off while an erased cell conducts. Trapping the electrons behind the insulator is what makes the state non-volatile.
+
+In an array, cells share wordlines (control gates) and bitlines (drains). Reading one cell requires the unselected cells in the same string to conduct, so their wordlines are raised to a *pass voltage* $V_"pass"$ (about 4.5 V) that creates a channel regardless of their stored charge.
+
+Flash arrays come in two layouts, distinguished by how bitlines are shared:
+- *NOR* connects each cell between a bitline and ground, giving random access and fast reads (0.1–1 µs). It is used for code.
+- *NAND* connects cells in series strings, which gives a smaller cell (more than twice the density of NOR) but slower reads (1–10 µs) and writes (100–1000 µs), and about 10× worse endurance than NOR. It is used for data.
+
+The lecture labels the programmed state as 1. Many NAND datasheets use the opposite convention (erased is 1), so check the polarity before comparing with a device.
+
+=== Phase-change memory
+
+#figure(image("imgs/nvm-pcm-cell.png", width: 100%), caption: [A PCM cell and its programming pulses. SET crystallizes the GST with a long, moderate pulse; RESET melts it and quenches it into the amorphous phase.])
+
+A PCM cell is a plug of *GST* ($"Ge"_2 "Sb"_2 "Te"_5$, a chalcogenide) between a top electrode and a heater. The bit is the phase of the material: amorphous GST has high resistance (0), polycrystalline GST has low resistance (1).
+
+Writing is *Joule heating*: current through the heater heats the active region, and the cooling history selects the phase.
+- *SET* (to 1): a medium current above the crystallization current but below melting, held for a long pulse (100 ns–10 µs), crystallizes the GST.
+- *RESET* (to 0): a high current above the melting current, followed by a fast quench (under 50 ns), freezes the GST in the amorphous phase.
+- *Read*: a small bias measures the resistance without heating the cell enough to change its phase.
+
+=== Array operation
+
+The cell sits at the crossing of a wordline and a bitline, and four terminal voltages are enough to operate it: ground, a negative substrate bias, a positive gate voltage (to form a channel) and a positive drain voltage (to drive current). In a NAND string the cells are in series between a bitline and a common source line, with select transistors (SSL at the top, GSL at the bottom) isolating the string. With 128 wordlines per string, for example:
+
+- *Read*: bitline 1 V, selected wordline 0 V, all other wordlines 4.5 V ($V_"pass"$), SSL/GSL/CSL 4.5 V. Only the selected cell can block the string, so the bitline current reveals its state.
+- *Program*: selected wordline about 20 V ($V_"pgm"$), other wordlines about 10 V ($V_"pass"$), SSL/GSL at $V_"cc"$. A 0 V bitline gives the selected cell a strong field and electrons enter its FG; a $V_"cc"$ bitline raises the channel potential and inhibits programming.
+- *Erase*: wordlines at 0 V, bitlines and select lines floating, 22 V on the substrate; electrons leave the FG of the whole block at once.
+
+Erase is therefore block-granular in flash, while reads and programs are page-granular. Operating one cell also perturbs its neighbours: the $V_"pass"$ on unselected wordlines can inject charge (*read disturb*), and the high wordline and bitline voltages couple to adjacent cells (*program interference*, WL-to-WL). Page scrambling, which maps adjacent logical pages onto non-adjacent cells, spreads this damage.
+
+=== Multi-level cells
+
+Density can also grow by putting more than one bit in a cell. The threshold distribution of a flash cell is split into $2^n$ windows: SLC has two (1 bit), MLC four (2 bits), TLC eight (3 bits). A cell then stores an LSB, a CSB and an MSB, and the three bits are read as separate pages. The same idea applies to PCM, using several resistance levels.
+
+#figure(image("imgs/nvm-mlc.png", width: 100%), caption: [SLC, MLC and TLC threshold distributions. More levels mean narrower windows, more careful programming and more read sensing margin.])
+
+Programming a multi-level cell needs a controlled amount of charge, so flash uses *incremental step pulse programming (ISPP)*: apply a program pulse, verify the threshold, and repeat with a slightly higher $V_"cg"$ until the target window is reached. The number of pulses, and therefore the latency, depends on how far the cell has to move and on its position in the distribution. In TLC the three page types thus have very different write latencies.
+
+#table(columns: 3, align: center,
+  [*Page*], [*Average (ms)*], [*Max (ms)*],
+  [LSB], [0.54], [0.67],
+  [CSB], [2.12], [3.03],
+  [MSB], [4.81], [7.12],
+  [*15K RPM HDD*], [2.0], [4.2])
+
+The MSB pages of TLC NAND can be slower than a high-performance rotary disk. This *intrinsic latency variation* means that a drive cannot quote a single write latency.
+
+PCM multi-level cells use the same program-and-verify idea over resistance levels. Their difficulty is *resistance drift*: after a cell is crystallized, relaxation of the mechanical stress left by the volume change lets it slowly amorphize, so its resistance creeps upward with time and the levels move. A periodic refresh/rewrite, similar to DRAM refresh, restores the levels.
+
+=== Reliability
+
+NVM is not perfectly non-volatile. Errors come from the material and from the array.
+- *Retention error* (material level): the stored state slowly relaxes toward a more stable, more disordered state. In flash, electrons leak from the FG through traps in the insulator by *trap-assisted tunneling (TAT)*. In PCM, the amorphous RESET state is not thermodynamically stable and crystallizes over time, especially at high temperature; the crystalline SET state is thermally stable, which is why retention is usually measured on RESET.
+- *Disturbance error* (array level): as described above, reading and programming one cell changes its neighbours. The errors are architectural rather than fundamental: they appear because cells share wordlines and bitlines, not because the material itself is unstable.
+
+=== Capacity and address translation
+
+Once NVM makes main memory terabyte-scale, the page table becomes a problem. With 4 KiB pages, a 17 GiB database buffer needs 4.25 million pages; 1000 processes at 4 B per PTE need 16 GiB of page tables, and a 1024-entry TLB covers only 0.024% of the pages. Hugepages enlarge the page to 2 MiB or 1 GiB, which removes one or two levels of the radix tree: a 2 MiB page uses 21 offset bits (bypassing the PMD) and a 1 GiB page uses 30 bits (bypassing the PUD and PMD). The same 17 GiB then needs about 8700 hugepages, the TLB covers 11.76%, and the page tables shrink to 33 MiB.
+
+=== Technology comparison
+
+#figure(
+  table(columns: 7, align: center,
+    [*Technology*], [*Maturity*], [*Read*], [*Write*], [*Retention*], [*Endurance*], [*3D*],
+    [Memristor], [prototype], [$< 10$ ns], [20–30 ns], [$> 10$ years], [$10^12$], [yes],
+    [STT-MRAM], [prototype], [10–30 ns], [13–95 ns], [weeks], [$10^15$], [no],
+    [PCM], [product], [20–70 ns], [50–500 ns], [$< 10$ years], [$10^7$–$10^8$], [no],
+    [DRAM], [product], [10–50 ns], [10–50 ns], [$< 1$ s], [$> 10^17$], [no],
+    [Flash], [product], [25 µs], [200 µs], [about 10 years], [$10^3$–$10^6$], [yes],
+    [HDD], [product], [5–8 ms], [5–8 ms], [about 10 years], [--], [n/a],
+  ),
+  caption: [Order-of-magnitude comparison. Numbers from the lecture's table (Bahn, 2020).],
+)
+
+The table shows the trade-off: flash has huge capacity and persistence but microsecond latency and limited endurance; PCM has read latency comparable to DRAM while remaining non-volatile; STT-MRAM and memristor are faster still but not yet mature products. This is the gap SCM is meant to fill.
