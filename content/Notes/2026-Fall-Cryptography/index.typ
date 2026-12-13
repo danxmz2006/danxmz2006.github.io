@@ -920,7 +920,7 @@ When the simulator works against every possible environment, it is called *unive
 
 _Proof._ Use conventional hybrid arguments (notice that we use different environments for each hybrid). As it is guaranteed, we can use the same simulator polynomial times, so we don't require non-uniformity. $qed$
 
-*Example 11.13. (SPDZ Protocol in the Malicious Setting)* We will use MAC where $Mac(alpha, x) = alpha dot.c x$. Here $alpha$ is the MAC key. The *authenticated* secret share is an array of triples $(x_i, alpha_i, gamma_i (x))$ where $sum x_i = x$, $sum alpha_i = alpha$, and $sum gamma_i (x) = alpha x$. (In general, $gamma_i (x) != alpha_i x_i$.) Thus the parties would verify
+*Example 11.13. (SPDZ Protocol in the Malicious Setting)* We will use MAC where $sans("Mac")(alpha, x) = alpha dot.c x$. Here $alpha$ is the MAC key. The *authenticated* secret share is an array of triples $(x_i, alpha_i, gamma_i (x))$ where $sum x_i = x$, $sum alpha_i = alpha$, and $sum gamma_i (x) = alpha x$. (In general, $gamma_i (x) != alpha_i x_i$.) Thus the parties would verify
 
 $ sum_i gamma_i (x) = (sum_i alpha_i) (sum_i x_i). $ 
 
