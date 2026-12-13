@@ -749,3 +749,79 @@ Once NVM makes main memory terabyte-scale, the page table becomes a problem. Wit
 )
 
 The table shows the trade-off: flash has huge capacity and persistence but microsecond latency and limited endurance; PCM has read latency comparable to DRAM while remaining non-volatile; STT-MRAM and memristor are faster still but not yet mature products. This is the gap SCM is meant to fill.
+
+== Solid-State Drives
+
+=== Erase-before-write
+
+NAND flash programs in *pages* but erases in *blocks*. The pages of a block share one substrate, so the erase unit is hundreds of pages while the program unit is one page (typically 4 KiB). A programmed page cannot be written again until its whole block is erased, a property called *erase-before-write*.
+
+An SSD therefore cannot overwrite data in place the way a disk overwrites a sector. The controller runs a *flash translation layer* (FTL) that hides the restriction: the host addresses *logical page numbers* (LPNs), and for each write the FTL picks a free, already erased physical page, writes the new data there, and repoints the LPN to it. The old physical page is *invalidated* but keeps its stale data until its block is reclaimed. The update is *out-of-place*: the host sees an in-place write, while the data moves.
+
+#figure(image("imgs/ftl-write.png", width: 100%), caption: [The three steps of a page-level write: invalidate the old page, allocate a free page elsewhere, and collect garbage when free blocks run low. Each step needs its own metadata.])
+
+=== The mapping table
+
+The FTL is firmware on the SSD controller, which is a small multiprocessor with caches and a DRAM sitting between the host interface and the NAND packages. Its jobs are address translation, garbage collection, wear leveling, parallelism/load balancing and bad-block management.
+
+#figure(image("imgs/ssd-arch.png", width: 100%), caption: [The FTL runs on the multi-core controller. The mapping table is cached in SRAM and kept in DRAM, so a power failure loses it.])
+
+The core data structure is the *mapping table*: indexed by LPN, it stores the physical page number as `Block# + Page#`. Because the table is far too large for SRAM and dies with DRAM, it is not stored but *rebuilt*: each physical page's *spare area* (OOB, 32–64 B out of a 2–4 KiB page) records the page's LPN, ECC and an *invalid flag*, so the controller can recover the mapping by scanning pages, or the first two or three pages of each block. Per-block state is kept in a *block info table*: the *erased flag*, the *sequence\#* allocation pointer and the *valid page count*.
+
+=== Page-level mapping
+
+In page-level mapping every write allocates a new page and no valid page is ever copied except by GC. A write touches three pieces of metadata:
+
++ *Invalidate* the physical page that the LPN currently maps to (clear its valid bit).
++ *Allocate* the next page of the current open block, tracked by its sequence\#, and repoint the mapping. When the block fills up, the FTL opens another erased block.
++ *Collect* garbage: once the number of erased blocks drops below a threshold, pick victim blocks, copy their valid pages, and erase them.
+
+This loop is simple, but a practical FTL also keeps a *reverse map* (PPN to LPN) with a per-block valid bitmap so GC can find stale pages without scanning the flash, per-block P/E counters for wear leveling, and a crash-consistent copy of the metadata — journaling, or a periodic dump of the DRAM table. Every dump writes extra data, which costs bandwidth and endurance.
+
+The mapping table is the main cost. For a 128 GB drive with 4 KiB pages there are 32 M pages; at 4 B per entry (an ideal that real entries exceed) the table is 128 MB, and a 512 GB drive needs 0.5–2 GB of DRAM for the table alone. Rebuilding it at 20 µs per page read takes about 10 minutes on the 128 GB drive.
+
+=== Block-level and hybrid mapping
+
+The obvious fix is to translate whole blocks: map a logical block to a physical block and keep the page offset fixed. The table shrinks to one entry per block (64 K blocks, 256 KB, for the same drive). The price moves to writes: because the offset is fixed, updating page 2 forces the FTL to copy every valid page to a fresh block.
+
+The *replacement block* scheme softens this: an updated data block gets a chain of replacement blocks, new data goes to the newest one, and a *merge* folds the chain back into a single block. It avoids copying on every update, but wastes replacement blocks, makes reads traverse the chain, and still handles repeated updates to the same page poorly.
+
+*Hybrid mapping* uses both kinds of blocks. Most blocks are *data blocks*, managed at block granularity; a small number are *log blocks*, page-mapped, that absorb small writes and updates to data blocks. When a log block fills, a *merge* folds it back. The schemes differ in *log block associativity*, i.e. how a few log blocks are shared by many data blocks:
+
++ *BAST (1:1)*: one log block per data block. Simple, but writes to many different data blocks evict barely used log blocks — *log thrashing* — and GC then merges almost-empty log blocks.
++ *FAST (N:N)*: a log block can serve any data block. Utilization is high, but the delayed merge must copy valid pages out of many data blocks at once, so GC is expensive.
++ *Superblock (N:K)*: N adjacent logical blocks share K log blocks, with mapping done at the superblock level; any page of the superblock may live in any of its data or log blocks. This trades FAST's utilization against bounded GC cost.
+
+=== Garbage collection
+
+GC is a block-level copy-on-write. Pick a *victim*, take an erased block, copy the victim's valid pages into it (one read and one write per page, each updating the map), erase the victim, and update the block info. The usual victim is the block with the fewest valid pages, since those are the pages that must be copied.
+
+The cost is not only copying. Host requests are blocked while pages are copied and while the block is erased (about 5 ms), so a random-write workload can trigger GC for nearly every request. On a SATA SSD, 100% random writes raise latency 11× and cut bandwidth 3× — the *write cliff* — and unlike a managed-runtime GC it does not recover, because the drive keeps needing free blocks.
+
+The overheads follow from erase-before-write and from the mismatch between the page-sized write and block-sized erase, so they can be reduced but not removed. There are four levers: *fewer valid pages* (TRIM, FTL-level invalidation), *scheduling* (run GC in idle time as *background GC*), *faster or parallel GC* (copy over several channels, stage copies in SLC blocks), and *suspension* (pause GC when a host request arrives). Background GC is the hardest to deploy: request arrivals are unpredictable, an early GC copies pages that may soon be overwritten (wasting endurance), and it burns power while the host is idle — which is why few drives actually do it.
+
+=== Write amplification and wear leveling
+
+GC's extra writes are measured by *write amplification*:
+$ A = ("pages per block") / ("free pages gained by GC") . $
+A block of four pages that yields three free pages after copying one valid page costs $A = 4\/3$. The quantity depends on utilization $rho$ (fraction of the device holding valid pages): the fuller the drive, the more each GC copies. Random victim selection gives
+$ A_"random" = 1 / (1 - rho), $
+while the greedy choice (least valid pages) gives
+$ A_"greedy" = 1 / (1 + rho W((-e^(-1\/rho)) / rho)), $
+where $W$ is the Lambert $W$ function. At 93% utilization the random policy writes 14.3× the host's data and greedy 7.3× — greedy is optimal for write amplification.
+
+Greedy is however the worst for *wear leveling*: it keeps erasing the same few blocks and exhausts their P/E budget. Wear leveling is scored from 0 to 1 by how evenly erase counts are spread over the blocks (1 is perfect); random selection maximizes it. The *randomized greedy algorithm* (RGA) picks the least-valid block among $d$ randomly chosen ones: with $d = 2$ it already gets nearly greedy's write amplification and about 0.8 of random's wear leveling.
+
+=== TRIM
+
+The SSD does not know that a file was deleted — the host simply stops reading those LBAs — so GC keeps copying dead pages. TRIM makes deletion explicit: the host names LBA ranges and the FTL invalidates the corresponding pages. The name depends on the interface: *Deallocate* in an NVMe dataset-management command, *TRIM* in ATA, *Unmap* in SCSI.
+
+Implementations sit between two extremes. *I-TRIM* only updates the mapping and answers quickly, deferring the erases; its latency is 400 µs–10 ms depending on the range, because the mapping table must be loaded and stored. *E-TRIM* erases the target blocks in real time and can take over 500 ms for a 2 GB request.
+
+Measurements show TRIM works for *sequential* ranges, where whole blocks become invalid, but barely helps for *random* ones: the named LBAs are scattered across blocks that still hold valid pages, so few blocks become free and the erases only add stalls. The fix is to buffer TRIM commands and erase a block once no valid page remains, which complicates the mapping and the metadata, so vendors rarely honor it for random patterns.
+
+=== Over-provisioning
+
+Every drive reserves spare capacity. The decimal-to-binary gap already hides 7.4% (1 GiB is 1.0737 GB), and vendors add 0–28% more. The *over-provisioning* ratio is (total capacity − user capacity) / user capacity. Hidden blocks are what keep GC cheap: they lower write amplification, raise write bandwidth, and — because GC runs less — extend the drive's endurance.
+
+The whole design follows from one asymmetry: the host writes in place, but flash programs in pages and erases in blocks. Mapping, GC, TRIM and over-provisioning are the machinery that reconciles the two.

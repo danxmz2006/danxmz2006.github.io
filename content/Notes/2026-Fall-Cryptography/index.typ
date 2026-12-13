@@ -25,7 +25,7 @@ Here $Gen$ is an randomized algorithm that determines the distribution of $k in 
 
 *Proposition 1.4.* The above definitions are equivalent.
 
-_Proof._ If $Pi$ is perfectly secure, we can let $S(g(M)) <- A(Enc(K,m_0), g(M))$ where $m_0$ is arbitrary. If $Pi$ isn't perfectly secure, say $Enc(K,m_0)$ and $Enc(K,m_1)$ are not equidistributed, then let $M$ be uniform distribution on ${m_0, m_1}$, $g(M) = perp$, $A(dot.c,perp)$ be a distinguisher on $Enc(K,m_0)$ and $Enc(K,m_1)$. $S$ can't do better than random guessing while $A$ achieves a success $> 1/2$. $qed$
+_Proof._ If $Pi$ is perfectly secure, we can let $S(g(M)) <- A(Enc(K,m_0), g(M))$ where $m_0$ is arbitrary. If $Pi$ isn't perfectly secure, say $Enc(K,m_0)$ and $Enc(K,m_1)$ are not equidistributed, then let $M$ be uniform distribution on ${m_0, m_1}$, $g(M) = perp$, $A(dot.c,perp)$ be a distinguisher on $Enc(K,m_0)$ and $Enc(K,m_1)$. $cal(S)$ can't do better than random guessing while $A$ achieves a success $> 1/2$. $qed$
 
 *Example 1.5. (One-time Pad)* When $cal(K) = cal(M)$, let $Enc(k,m) = k plus.o m$, $Dec(k,c) = k plus.o c$. This scheme is perfectly secure.
 
@@ -786,8 +786,8 @@ Simulator for sender: notice that $(p k_0, p k_1)$ is equally distributed regard
 
 Simulator for receiver: it is able to generate $U_0,U_1,K_b = U_b^x$. We have $K_(1-b) = U_(1-b)^(r-x) = (U_(1-b)^r) / (U_(1-b)^x)$. Since $(g,g^r,U_1,U_1^r) approx_c (g,g^r,U_1,g^z)$, receiver can't distinguish $K_1$ and a random key. From the IND-CPA security of $Enc$, we can generate $c_(1-b)$ without knowing $m_(1-b)$.
 
-*Definition 10.6. (Multi-party Computation)* We can similarly define computation between $n$ parties $f(x_1,x_2,dots.c,x_n)$. For security, we consider security *against $t$ corrupted parties*: $exists$ simulator $S$, for every $T subset.eq [n]$, $abs(T) <= t$, 
-$ "View"_T (P_1 (x_1), P_2 (x_2), dots.c, P_n (x_n)) equiv S(T, x_i (i in T), y_i (i in T)). $
+*Definition 10.6. (Multi-party Computation)* We can similarly define computation between $n$ parties $f(x_1,x_2,dots.c,x_n)$. For security, we consider security *against $t$ corrupted parties*: $exists$ simulator $cal(S)$, for every $T subset.eq [n]$, $abs(T) <= t$, 
+$ "View"_T (P_1 (x_1), P_2 (x_2), dots.c, P_n (x_n)) equiv cal(S)(T, x_i (i in T), y_i (i in T)). $
 
 *Proposition 10.7. (GMW Protocol)* MPC against $(n-1)$ corrupted parties can be implemented using 1-of-2 OT.
 
@@ -837,7 +837,7 @@ The communication per party is $O(|C| n log n)$.
 
 *Definition 11.1. (Beaver Triple)* A triple of correlated randomness $([r],[s],[r dot s])$.
 
-*Proposition 11.2.* A beaver triple can be used to compute multiplication.
+*Proposition 11.2. (SPDZ Protocol)* A beaver triple can be used to compute multiplication.
 
 _Proof._ Suppose we have $[x],[y]$. Let the parties compute $[x-r]$ and $[y-s]$ locally. Then the parties broadcast $epsilon = x-r$ and $delta = y-s$. The result is $[x dot y] = [r dot s] + epsilon [s] + delta [r] + epsilon delta$. $qed$
 
@@ -851,13 +851,21 @@ Now we consider computation with malicious parties.
 
 *Proposition 11.4.* The Byzantine Generals Problem is solvable iff $t < n/3$.
 
-*Definition 11.5. (Verifiable Secret Sharing, VSS)* A VSS scheme consists of two protocols:
-+ *Share:* The dealer shares a secret $s$ among $n$ parties.
-+ *Reconstruct:* The parties reconstruct $s$.
+We show that when $t = n/3$ the problem is not solvable. Let the 3 parties be $A,B,C$, where $C$ is the dealer. $C_i$ be the party $C$ on input $i$. Run 6 processes in a ring:
 
-- *Secrecy:* Any $t$ parties learn nothing about $s$.
-- *Correctness:* Any $t+1$ parties can reconstruct $s$.
-- *Verifiability:* If the dealer is malicious, either all honest parties accept or all abort.
+$ C_0 - A_0 - B_0 - C_1 - A_1 - B_1 - C_0. $
+
+Any adjacent pair's interaction is consistent with a legitimate three-process execution where that pair is interacting with a malicious party.
+
+$C_0 - A_0$: $A_0$ must decide 0.
+
+$C_1 - B_0$: $B_0$ must decide 1.
+
+$A_0 - B_0$: $A_0,B_0$ must decide the same value. Contradiction.
+
+*Definition 11.5. (Verifiable Secret Sharing, VSS)* A VSS scheme requires that
++ After the protocol, the honest parties hold the *valid* shares of some secret, whether the dealer is honest or not.
++ When the dealer is honest, its secret can be reconstructed from the share.
 
 *Proposition 11.6.* $t$-of-$n$ perfect VSS is possible, where $t < n/3$.
 
@@ -889,3 +897,104 @@ When the dealer is honest, one can see that only malicious recipients can be rev
 
 *BGW protocol.* The most difficult part to handle is multiplication. We only discuss the case when $n > 4t$. Let each party share $c_i = a_i b_i$. The shares $[c_i]_j$ that a party $j$ receives form a codeword of the $[n, 2t + 1, n - 2t]$ Reed-Solomon code, hence $j$ is able to recover (using the Berlekamp-Welch algorithm) the unique degree $<= 2t$ polynomial $g_j$ s.t. $[c_i]_j = g_j (i)$. Since the correct $c_0 = sum_i lambda_i c_i$, $[c_0]_j = sum_i lambda_i g_j (i)$. 
 
+Now we rigorously define security against malicious adversary. The spirit is that the real-world execution is indistinguishable from an ideal world, where the computation is done by a single trustworthy party.
+
+*Definition 11.7.* Let $pi$ be a protocol, $A$ be the adversary, $F$ be the *ideal functionality*, $cal(E)$ be the *environment machine*. 
+- Real world: $cal(E)$ provides the inputs to each party of $pi$ and receives the outputs. It also interacts with $A$.
+- Ideal world: honest parties receive the inputs $x_i$ from $cal(E)$, forward them to $F$, then receive $y_i$. They then send $y_i$ to $cal(E)$. Corrupted parties are controlled by a simulator $cal(S)$. On receiving $x_i$, the simulator submits $x_i$ to $F$ and receives $y_i$. $cal(S)$ can interact arbitrarily with $cal(E)$. 
+We say that $pi$ is secure if for all $A$, there is an $cal(S)$ s.t. $cal(E)$'s views in the two worlds are indistinguishable. $cal(S)$ may or may not rely on $cal(E)$, depending on the specific definition. The behaviour of $F$ determines the _type_ of security. $F$ knows the set of corrupted parties.
+
+*Definition 11.8. (Full Security = Guaranteed Output Delivery (GOD) Security)* Upon receiving $x_i$, $F$ computes $(y_1,y_2,dots.c,y_n) = f(x_1,x_2,dots.c,x_n)$ and sends $y_i$ to $i$th party. The function that $pi$ computes is said to be $f$. 
+
+*Definition 11.9. (Security with Abort)* $F$ sends $y_i$ to $P_i$ if $P_i$ is corrupted. $A$ (or $cal(S)$) gives a signal $b_perp$. If $b_perp = 1$, send $perp$ to all honest parties; otherwise send $y_i$ to $P_i$.
+
+*Definition 11.10. (Security with Selective Abort)* The difference from Definition 11.9 is that for each honest party $P_i$, $F$ receives an independent abort signal.
+
+*Proposition 11.11.* BGW protocol is GOD secure.  
+
+_Proof Sketch._ The key is that the simulator can generate the correct view (from the _privacy_ property) without actually running the protocol, so it can communicate with the environment without inviting everyone to the protocol.
+
+When the simulator works against every possible environment, it is called *universally composable security*. 
+
+*Proposition 11.12. (UC Composition Theorem)* If $pi$ UC-realizes an ideal functionality $F$ (in the aformentioned sens), then $Gamma^pi$ UC-realizes $Gamma^F$. Here $Gamma$ uses $pi$ as a subprotocol.
+
+_Proof._ Use conventional hybrid arguments (notice that we use different environments for each hybrid). As it is guaranteed, we can use the same simulator polynomial times, so we don't require non-uniformity. $qed$
+
+*Example 11.13. (SPDZ Protocol in the Malicious Setting)* We will use MAC where $Mac(alpha, x) = alpha dot.c x$. Here $alpha$ is the MAC key. The *authenticated* secret share is an array of triples $(x_i, alpha_i, gamma_i (x))$ where $sum x_i = x$, $sum alpha_i = alpha$, and $sum gamma_i (x) = alpha x$. (In general, $gamma_i (x) != alpha_i x_i$.) Thus the parties would verify
+
+$ sum_i gamma_i (x) = (sum_i alpha_i) (sum_i x_i). $ 
+
+Suppose we have sufficient authenticated beaver triples. The parties hold the shares $[x]$. If they would like to open $x$, they broadcast $x_i$, the local MAC discrepancy 
+
+$ sigma_i = gamma_i (x) - alpha_i x. $
+
+The parties then open $sigma_i$ and accept iff $sum sigma_i = 0$. Since the malicious party doesn't know $alpha$, it's hard for it ot reproduce the correct $gamma$.
+
+A multiplication requires two openings that will be authenticated at the end of the computation.
+
+== lec12
+
+*Definition 12.1. (Randomized Encoding)* A randomized encoding of $f(x)$ is a runction $hat(f) (x;r)$ s.t.
+- $exists Dec$, s.t. $forall x,r$, $Dec(hat(f) (x;r)) = f(x)$.
+- $exists cal(S)$, s.t. $forall x$, $cal(S)(f(x)) approx hat(f)(x;r)$. Here $r$ is uniformly random.
+- $hat(f)$ is somehow simpler than $f$.
+
+*Example 12.2.* Let $f(x) = sum_i x_i$. Then 
+$ hat(f)(x;r) = (x_1 + r, x_2 - r, x_3 + r, x_4 - r, dots.c, x_n + (-1)^n r). $
+This fits the definition of RE. While $f in cal("NC")^1$, $hat(f) in cal("NC")^0$.
+
+*Proposition 12.3.* For all modular branching program $f$, $exists hat(f)$ that is an RE of $f$, s.t. $hat(f) in cal("NC")^0$.
+
+_Proof._ To evaluate $f$, it suffices to evaluate a determinant of polynomial size. (Recall that for a nilpotent matrix $A$, $(I - A)^{-1} = sum A^i$, thus we would like to compute an entry of the adjoint matrix.)
+
+Let $M = I - A$. We randomize $M$ by taking the product of it with two matrices of determinant 1: 
+
+$ hat(f)(x;L,R) = L M(x) R, \
+L = mat(1, dollar, dots.c, dollar; 0, 1, dots.c, dollar; dots.v, dots.v, dots.down, dots.v; 
+0, 0, dots.c, 1), R = mat(1, 0, dots.c, dollar; 0, 1, dots.c, dollar; dots.v, dots.v, dots.down, dots.v; 
+0, 0, dots.c, 1). $
+It's not hard to verify that for every matrix $det(M') = det(M)$, $(L,R)$ of such forms that $L M R = M'$ exists. This is actually a finite group action. Therefore, each $M'$ get mapped with the same probability, so we can simulate the distribution perfectly given $det(M)$. 
+
+$hat(f)$ is a degree-3 polynomial. Thus we can separate the entries of $hat(f)$ into degree-3 monomials and use the previous randomization method to modify the simulator. Now $hat(f) in cal("NC")^0$. $qed$
+
+*Definition 12.4. (Yao's Garbled Circuit)* Suppose we would like to evaluate $C(x,y)$ where $C$ is a boolean circuilt of fan-in $<= 2$. 
+
+We consider two parties. The _garbler_ generates two random labels $L_(i,0),L_(i,1)$ for each wire $i$ and holds the input $y$. The _evaluator_ holds the input $x$. The garbler sends the labels of the input wires to the evaluator (using OT), and the evaluator evaluates the circuit by using the labels.
+
+Notice that the evaluator doesn't know which bits the labels correspond to. We hope that the intermediate values can be hidden, while the circuit topology is revealed. #footnote[This won't be a trouble since we can use a "universal circult" whose structure is known by both parties.]
+
+Suppose $w = u "OP" v$. The garbler uses *symmetric encryption* to generate 
+
+$ T_(a,b) = Enc((L_(u,a), L_(v,b)), L_(w,g(a,b))). $
+
+(We often use $Enc(k,m) = H(k) plus.o m$.)
+
+The table is sent to the evaluator in a random order. The evaluator holds the correct $L_(u,a), L_(v,b)$. There is a unique entry from the table can be successfully decrypted (guaranteed by some authenticated encryption). For each output $w$, the garbler sends $Enc(L_(w,b), b)$.
+
+A simpler way to do this is to use *colorful bits*. For instance, Let $c_1,c_2$ be the LSBs of $L_(u,a)$ and $L_(v,b)$. Then we can permute the tables in a way that the correct row is always $ T_(c_1,c_2) = Enc((L_(u,a), L_(v,b)), L_(w,g(a,b))). $ 
+
+This can be done since $a mapsto c_1$, $b mapsto c_2$ is one-by-one. 
+
+Security: The garbler receives nothing. The evaluator's view consists of $T$, labels obtained through OT, and the output decoding information $Enc(L, 0\/1)$. *Notice that it only knows one label per each wire.* The simulator chooses a random label for each input wire.
+
+For each gate in topological order, the simulator knows the input labels and color bits. Thus it can locate the correct row in the table to be decoded. It samples the label which would be exposed to the evaluator then encodes it using the input labels. Finally, for output gates, the simulator is given output bits $b$. It generates the other line $Enc(L_(w,b plus.o 1), b plus.o 1)$ on random. $qed$
+
+*Free-XOR.* The goal is to remove garbled tables when evaluating $plus$ in $ZZ_2$. Choose a random $Delta in {0,1}^lambda$ whose color bit is 1. For each $w$, let $L_(w,0) plus.o L_(w,1) = Delta$. One can see that for XOR gates we can simply XOR the two labels. #tufted.margin-note([There are some weaker types of security the hash function satisfies compared to random oracles.])
+
+*Row reduction.* For each garbled table, we can omit a specific row (for instance $c_1 = c_2 = 1$) and replace the output label with $H(L_(u,i), L_(v,j))$ that corresponds to this pair of colors. Equivalently, set the row of the table to 0. (We can tweak the hash function a little bit so that the color bit is correct.)
+
+*Two-halves.* Suppose we want to compute $a and b$. 
+
+We first define *half-gate* to be an AND-gate, one of whose wires is known by one of the parties. Thus it is essentially a unary gate. Here the color bit of $L_(v,0)$ (coined $r$, or the permute bit) is known by the garbler, while $r plus b$, or the color bit of $L_(v,b)$, is known by the evaluator. Since $a and b = (a and r) plus.o (a and (b plus.o r))$, we can take the XOR of 2 half-gates. 
+
+- *Generator half-gate*: the gate $a plus.o r$ has only one input $a$. The garbler generates
+  $ Q_0 = H(L_(u,0)) plus.o L_(G,0), \ Q_1 = H(L_(u,0) plus.o Delta) plus.o (L_(G,0) plus.o (r Delta)). $
+  Like the previous row reduction, it can set $Q_0 = 0$, thus only needs to send one row.
+- *Evaluator half-gate*: The garbler generates
+  $ P_0 = H(L_(v,r)) plus.o L_(E,0), \ P_1 = H(L_(v,1-r)) plus.o (L_(E,0) plus.o L_(u,0)). $
+  Again, it chooses $L_(E,0)$ s.t. $P_0 = 0$. The evaluator computes 
+  $ L_E = H(L_(v,b)) plus.o cases(0 "if" (b plus.o r = 0), P_1 plus.o L_(u,a) "if" (b plus.o r = 1)). $
+
+The evaluator then combines the two halves.
+
+*BMR Protocol.* We consider MPC, where there is one evaluator and multiple garblers. The garblers generate the garbled tables using some MPC protocol, then reveal the results. Then they reveal the garbled tables to the evaluator.

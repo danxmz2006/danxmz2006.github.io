@@ -1129,3 +1129,180 @@ Measurements of real file systems (the FAST '07 five-year study) show a consiste
 These numbers explain the inode layout and why file systems tolerate simple, linear directories: the common case is many small files in small directories, while a few large files consume most of the bytes.
 
 The whole structure is a chain of mappings: a path name selects a directory entry, the entry selects an inode, the inode selects data blocks, and the buffer cache hides the disk behind the whole chain. Links add names to inodes, mounting splices file systems into one namespace, and allocation policy balances the three competing goals of sequential speed, random access and space efficiency.
+
+== File System Examples
+
+Buzz words: _FFS, cylinder group, fragment, fsck, journaling, atomicity, log-structured file system, FAT, NTFS, MFT, GFS, VFS, FUSE._
+
+The previous section described the classic Unix file system: a superblock, an inode table, free block management and data blocks. Real systems are variations on that skeleton, each shaped by its workload: FFS by the seek-bound disks of the 1980s, journaling file systems by crash consistency, FAT and NTFS by the PC's history, and GFS by data-center scale. This section surveys those variations and the glue that lets one kernel mount them all.
+
+=== Fast File System
+
+The original Unix file system kept every inode in one region at the start of the disk and allocated data blocks from a global free list. It was simple, but its performance degraded as the disk filled: a file's inode and its blocks drifted apart, so opening a file cost a long seek for the inode and another for the data, and free space degenerated into scattered holes. Berkeley's *Fast File System* (FFS, 1984) was the first disk-aware file system. It changed the layout, not the interface.
+
+- *Bitmaps* replace the free list. Finding a free block or inode becomes a bit lookup, and contiguous runs can be allocated deliberately.
+- *Locality groups* (cylinder groups) split the disk into groups of adjacent cylinders. Each group carries its own superblock copy, inode table, bitmaps and data blocks; a file's inode goes in the same group as its directory, and its data blocks in the same group as the inode, so a small file is usually one seek away. Directories are spread across groups so that no group runs out of inodes.
+- *Rotated superblocks* place a redundant superblock copy in every group at a staggered offset, so one bad spot cannot destroy every copy.
+- *Large blocks with fragments*: 4 KiB blocks raise sequential throughput, and the tail of a file is stored in 1 KiB fragments, so small files do not each waste most of a block. Fragments are promoted to full blocks as the file grows.
+- *Smart allocation* keeps about 10% of the disk free, which leaves the allocator room to place new blocks near their file as the disk fills.
+
+FFS also introduced long file names (255 characters), atomic `rename` and symbolic links. Its layout rules, namely keep metadata near data, reserve space so that this stays possible, and allocate sequentially for sequential writers, are the ancestor of every modern allocation policy. The Linux ext2 and ext3 file systems inherited them directly.
+
+=== Linux File Systems
+
+Linux's file systems form a lineage in which each step fixed the previous step's limitation:
+
+#table(columns: (auto, auto, auto),
+  [*File system*], [*Limits*], [*Contribution*],
+  [MINIX], [14-character names, 64 MiB files], [simple, but slow and cramped],
+  [ext], [255-character names, 2 GiB files], [longer names, worse performance than MINIX],
+  [ext2], [FFS-style layout, long files], [the first serious Linux file system],
+  [ext3], [ext2 plus a journal], [crash consistency without fsck],
+  [ext4], [extents, 48-bit block numbers], [delayed allocation, larger files and volumes],
+  [btrfs, xfs, zfs], [copy-on-write, checksums, pools], [modern large-volume designs])
+
+=== The Virtual File System and FUSE
+
+A kernel rarely runs one file system at a time. The *virtual file system* (VFS) defines the abstractions that every file system implements: the *superblock* (a mounted file system), the *inode* (a file), the *dentry* (a name-to-inode link in the directory cache) and the *file* (an open file description). Each is a C struct with a table of function pointers; the VFS calls those pointers without knowing whether the object belongs to ext4, XFS, NTFS, NFS, procfs or tmpfs. Path resolution is a walk over dentries, and the dentry cache makes repeated lookups cheap.
+
+*FUSE* (file system in user space) carries the same idea to user processes. A kernel module forwards VFS requests over `/dev/fuse` to a daemon that implements the callbacks. It is slower than an in-kernel file system, since every request pays two context switches and a copy, but it is safe (a buggy daemon cannot corrupt the kernel) and easy to develop. sshfs, ntfs-3g and many research file systems are built this way.
+
+=== Consistency, Redundancy and fsck
+
+A file system stores the same fact in several places. The superblock records the total number of blocks, while inodes hold block pointers that must lie below that total; the block bitmap records which blocks are in use, while inodes and directories record which blocks are reachable; a directory entry implies a link count in its inode. Two pieces of data are *redundant* when knowing one constrains the values the other can take. When a combination of values violates the constraint, the file system is *inconsistent*: an inode pointing past the end of the volume, a block claimed by two files, a bitmap bit that disagrees with the inode table.
+
+Redundancy is both a tool and a hazard. It buys reliability (replicated superblocks, RAID parity) and performance (bitmaps, group descriptors, mirrored reads), but it costs capacity and creates the possibility of inconsistency.
+
+After a crash, *fsck* (file system checker) scans the whole disk, checks hundreds of invariants (do the superblock copies agree, does every directory contain `.` and `..`, does every directory entry match the inode's link count, does any block belong to two inodes, do the bitmaps agree with reachability) and repairs violations. The repairs are not unique. A link count that is too low is simply raised; a lost directory entry is reconnected from `lost+found`; a block marked free but still referenced has its bitmap bit set; a pointer shared by two inodes is resolved by copying the block; a pointer past the end of the volume is truncated. Each repair produces *a* consistent state, not necessarily the *correct* one: data may be discarded, and fsck cannot know which of two versions of an overwritten block was intended.
+
+Its second problem is speed. fsck must read all metadata, so its cost grows with the disk: checking a 600 GB volume takes about 70 minutes, and the file system stays off-line for the whole time. The fundamental issue is that fsck starts from a broken image and searches for any consistent repair. Journaling changes the question from "repair the damage" to "replay or discard the last transaction".
+
+=== Journaling
+
+A *journaling* (write-ahead logging) file system gives each update *atomicity for persistence*: after a crash, either all of the transaction's writes are visible or none are. The protocol is:
+
++ Append the new metadata (and, in data-journaling mode, the new data) to a *journal* region, leaving the old data untouched.
++ Write a *commit record* after all of the transaction's records. This is the atomic point.
++ *Checkpoint*: copy the records from the journal to their real locations.
++ Mark the journal space as free.
+
+On recovery the OS scans only the journal. If the last transaction has a commit record, it is replayed (the replay is idempotent); otherwise it is discarded, and the old data is still intact. The invariant is that no old data is destroyed until all new data is durable, so every crash point yields either the all-old or the all-new image: with a journal it is always a good time to crash. Since a crash is repaired by writing redundancy (the journal) in front of the data, journaling can be seen as fighting redundancy with redundancy.
+
+The price is extra writes; batching many updates into one transaction amortizes it. ext3 offers three modes: `data=journal` logs data as well as metadata, `data=ordered` (the default) writes data blocks before committing the metadata that points to them, and `data=writeback` logs metadata only and may leave a file pointing at stale data after a crash. ext4, XFS, JFS and NTFS all journal; btrfs and ZFS instead use copy-on-write, which never overwrites a live block.
+
+A *log-structured file system* (LFS) takes journaling to its limit: the whole file system is a log. All writes are buffered and appended sequentially in large segments, and no block is ever overwritten in place. Sequential writes suit both disks and flash, whose FTL is itself a log. The cost is *cleaning*: live data in old segments must be copied into new ones, and a cleaner that keeps up with the write rate consumes bandwidth. btrfs and ZFS reach a similar arrangement through copy-on-write.
+
+=== FAT
+
+The *file allocation table* (FAT), used from MS-DOS to Windows ME and still common on USB sticks and SD cards, is the simplest surviving design. A FAT volume groups sectors into *clusters* and keeps one table with an entry per cluster: free, bad, end of chain, or the number of the next cluster of the same file. The directory entry holds the name, attributes, timestamps, first cluster and size; the rest of the file is found by following the chain.
+
+#table(columns: (auto, auto, auto),
+  [], [*FAT*], [*NTFS*],
+  [Structure], [directory entry plus cluster chain in a table], [master file table with one record per file],
+  [Consistency], [no journal, so lost clusters and cross-links], [journaled transactions],
+  [Security], [none], [ACLs and encryption],
+  [Limits], [small volumes, 2-4 GiB files], [large volumes, 16 TiB files],
+  [Portability], [read by almost every OS], [read by Windows, Linux and macOS])
+
+FAT-12, FAT-16 and FAT-32 differ only in the width of a table entry, which caps the number of clusters and therefore the volume size. The whole table is small enough to stay in memory, which makes chain walking fast. Deliberately *not* overwriting deleted data makes undelete easy: the delete operation writes `E5h` over the first character of the name and frees the chain, so the clusters remain in place until reused.
+
+The weaknesses follow from the simplicity: a fragmented chain forces many seeks, there is no journaling and consequently no protection against lost clusters or duplicate allocation, and there is no protection or per-user access control. NTFS answers each of these with a journal (`$LogFile`), a *master file table* that stores a record per file and directory, B+ tree directory indexes, access control lists, encryption and compression. The MFT is itself a file with a reserved zone to grow into, and small files can live entirely inside their MFT record. NTFS's costs are overhead (it is not worth using on very small volumes) and compatibility: old systems cannot read it.
+
+=== GFS
+
+The *Google File System* (GFS, SOSP 2003) targets a workload and an environment that no local file system was designed for. Files are huge (gigabytes), they are usually read in their entirety, writes are mostly appends, concurrent appends are common, throughput matters more than latency, and the store runs on thousands of commodity machines that fail constantly.
+
+GFS separates metadata from data. A single *master* holds the file namespace and the mapping from files to *chunks*, each chunk being a 64 MiB object stored as an ordinary Linux file on some *chunkserver*; each chunk is replicated (three copies by default). A client asks the master for the locations of one chunk index, caches the answer, and then reads and writes data directly to the chunkservers. The master is therefore not on the data path: it serves metadata and leases, while aggregate bandwidth grows with the number of chunkservers.
+
+#figure(image("imgs/gfs.png"), caption: [GFS: the client fetches chunk locations from the master, then moves data directly to the chunkservers; the master keeps the namespace and chunk metadata, never the data])
+
+Large chunks amortize the master's metadata and the client-master traffic and keep TCP connections busy; the cost is *hot spots* when many clients hit one chunk, which replication and staggered placement mitigate. The master's metadata is kept in memory and made durable by an operation log plus checkpoints, and a *lease* lets one replica serialize concurrent mutations. Because appends at replicas may be duplicated or interleaved, GFS offers only relaxed consistency: records are written at least once, and applications use unique IDs and checksums to discard duplicates. The design descends to Colossus inside Google and to HDFS in the open-source world.
+
+The file system examples show a recurring pattern. FFS attacks seek latency with layout; journaling attacks crash recovery with ordering; FAT attacks simplicity with a table; NTFS attacks FAT's weaknesses with metadata and journals; GFS attacks scale by separating metadata from data. Above them, the VFS and FUSE provide the uniform interface that lets all of these coexist.
+
+== I/O
+
+Buzz words: _Block/character device, device controller, memory-mapped I/O, programmed I/O (PIO), interrupt-driven I/O, DMA, device driver, buffering, spooling, RAID._
+
+I/O is the part of the operating system that talks to the outside world, and it is hard to do well: devices differ in speed by many orders of magnitude, in transfer unit from one byte to megabytes, and in semantics from a serial port to a network adapter with its own processor. Two goals pull in different directions. *Generality* wants one uniform interface for every device; *efficiency* wants each device driven in the way that wastes the least CPU and memory bandwidth. The standard resolution is a layered software structure with a common interface at the top and device-specific code only at the bottom.
+
+=== Devices and Controllers
+
+A first classification is by user: *human-readable* devices (terminals, printers, displays, keyboards, mice), *machine-readable* devices (disks, USB keys, sensors, controllers, actuators) and *communication* devices (network adapters, modems, line drivers). A classification that matters more to the OS is by interface:
+
+- *Block devices* store fixed-size blocks, each separately addressable: hard disks, SSDs, optical discs, USB sticks. They support random access and are usually cached by the OS.
+- *Character devices* deliver or accept a stream of bytes with no block structure: terminals, printers, mice, most network interfaces. They must be read in order and often cannot be rewound.
+
+A device also splits into a mechanical part (head, arm, platter, or the flash chips behind a controller) and an electronic part, the *device controller* (adapter). The controller converts the device's serial bit stream into bytes and blocks, performs error correction, and exposes a few *registers* and often a *data buffer* to the CPU. The controller-to-device interface is standardized (SATA, SCSI/SAS, USB, Thunderbolt, FireWire), which is what allows one driver to serve many disks.
+
+The CPU reaches the controller's registers in one of two ways. In *port-mapped I/O* the device lives in a separate I/O address space, accessed by special instructions (`in`, `out` on x86). In *memory-mapped I/O*, introduced with the PDP-11, the registers are ordinary physical addresses: the driver reads and writes them with normal loads and stores, so it can be written in C, and the MMU's page tables can protect them from user code. The catch is caching and ordering: a read may have a side effect (clearing a status bit), so the registers must be marked uncacheable, and ordinary load/store optimizations require care. x86 PCs use a hybrid of the two.
+
+=== Performing I/O
+
+Once the CPU can talk to a controller, it still has to move the data, and there are three classic ways:
+
+- *Programmed I/O* (PIO): the CPU starts the transfer and then polls the status register until the device is ready, moving each word itself. It is simple and needs no interrupt hardware, but the CPU busy-waits through the entire mechanical latency of a disk.
+- *Interrupt-driven I/O*: the CPU starts the transfer, blocks the process and switches to something else; the controller raises an *interrupt* when the transfer completes, and the handler wakes the waiting process. The CPU is no longer idle, but every transfer still costs an interrupt and the CPU still moves the data word by word.
+- *Direct memory access* (DMA): the CPU programs a *DMA controller* with the memory address, the count and the direction, then forgets the transfer. The controller drives the bus and writes memory directly, and interrupts only once, when the whole block is done. The DMA engine competes with the CPU for the bus ("cycle stealing"), but it moves data close to memory speed and removes the per-word CPU cost.
+
+DMA can be configured in three ways: the controller shares the system bus (each word costs two bus cycles, a request and a transfer), it has a direct path to the I/O module (fewer cycles), or the DMA controller is one interface on a dedicated I/O bus (expandable). The evolution is a ladder of offloading: the processor drives the device directly; a controller is added and driven by PIO; the controller gains interrupts; DMA moves blocks; the I/O module becomes an *I/O processor* that executes a channel program from memory; finally the I/O module is a computer with its own local memory. Each step hands more of the work to hardware and leaves the CPU with only setup and completion.
+
+=== I/O Software Design
+
+The software is organized as a hierarchy so that device-specific code is confined to the bottom and every layer has a well-defined interface to its neighbours. Requests flow down the layers, replies and interrupts flow up. Performance comes from overlap rather than from the hierarchy: multiprogramming lets another process run while one waits on I/O, and DMA, buffering and caching keep devices busy without the CPU.
+
+#figure(image("imgs/io-layers.png"), caption: [The layers of I/O software and their functions: the device-independent layer provides the uniform interface, the driver talks to registers, the interrupt handler completes the operation])
+
+- *User-level I/O software*: library calls and system calls (`read`, `write`, `open`), formatting such as `printf`, and *spooling* for dedicated devices. Spooling (simultaneous peripheral operations on-line) is the printer solution: a process writes its whole job to a spool directory, and a daemon with the only permission to touch the printer serializes the jobs. A dedicated device becomes a shared one.
+- *Device-independent software*: naming and protection (the `/dev` namespace), blocking and unblocking (turning a stream into records for record-oriented devices), buffering, allocation and release of dedicated devices, error reporting, and a uniform block size. Much of this could live in drivers, but centralizing it avoids repetition.
+- *Device drivers*: the only code that knows the device. A driver sets up registers, starts transfers, checks status and handles errors. Drivers are usually written by the manufacturer, run in kernel mode, and follow standard block or character interfaces so that the rest of the kernel need not care which device is attached. Buggy drivers are a leading cause of kernel crashes because a fault in kernel mode is fatal.
+- *Interrupt handlers*: acknowledge the device, do the minimum work and wake the blocked driver or process. Long interrupt handlers are avoided by splitting the work into a top half (in interrupt context) and a bottom half (deferred).
+
+=== Buffering
+
+Buffering decouples the producer and consumer of data in space and in time. It is needed when the two sides differ in speed, when a transfer must be a whole block while the user asks for a few bytes, or when a copy is needed anyway for protection. Four arrangements cover the design space:
+
+- *No buffer*: the device writes directly into user memory. Fast, but only works when the device and the request agree on sizes and timing.
+- *Single buffer*: the OS owns one buffer. For block devices it reads the next block into the buffer before it is needed (*read-ahead*), relying on sequential access; for stream devices such as terminals it can collect a line at a time and deliver it when Enter is pressed, or a byte at a time when each keystroke matters.
+- *Double buffer*: while the OS drains one buffer to the user, the device fills the other, so the device stays busy. It still fails under bursts.
+- *Circular buffer*: many buffers in a ring, with the device filling from one end and the process draining from the other. It absorbs bursts and keeps up with continuous streams such as audio or network traffic.
+
+Buffers only smooth peaks: under sustained overload every buffer fills and the producer must block. The user-level view matters too. Because a read copies into a user buffer, the returned data is a snapshot, and a write may be visible to other processes only after it is flushed.
+
+=== I/O Examples
+
+In Unix, devices are files. Each device has a *special file* in `/dev` (a block or character device node) that names the driver, and `read`/`write` on that file reach the driver through the same VFS path as a regular file. This gives devices the protection, naming and descriptor semantics of files for free.
+
+The classic SVR4 implementation has three mechanisms. *Unbuffered I/O* is DMA straight between the device and the process's pages: the fastest path, but the process must be locked in memory and the device is dedicated to it. The *buffer cache* holds copies of disk sectors in memory: a request is a hit or a miss, and three lists (free buffers, buffers per device, the driver's I/O queue) manage them. A *character queue* is a producer/consumer ring for character devices such as terminals; unlike a cached sector, each character can be read only once.
+
+Linux keeps the same special-file model and adds scheduling. The *elevator* scheduler keeps one queue sorted by block number and sweeps it in one direction, so the arm visits requests in disk order (the SCAN policy). The *deadline* scheduler adds two FIFO queues (reads and writes) and an expiry time per request: it normally dispatches in sorted order but jumps to an expired request, which bounds the worst-case latency and prevents starvation. The *anticipatory* scheduler delays for up to a few milliseconds after a read, betting on locality that the application will ask for a nearby block, then falls back to deadline. Since 2.4 Linux also has a single *unified page cache* for files and memory-mapped pages, with dirty pages written back in batches; modern kernels use multiqueue schedulers because SSDs care about queue depth rather than arm position.
+
+Windows centralizes I/O in the *I/O manager*, which turns a request into an I/O request packet (IRP) and passes it down a stack of drivers: file system driver, volume driver, disk driver. A *cache manager* caches file data and a *lazy writer* kernel thread batches dirty pages to disk. Network drivers are software drivers in the same framework, and I/O can be synchronous or asynchronous, with asynchronous ("overlapped") I/O used wherever possible. Windows also provides software RAID 0, 1 and 5, and *volume shadow copies*, which snapshot a volume by copying blocks before they are overwritten.
+
+=== RAID
+
+One disk is limited by its head, its rotation and its failure rate. *RAID* (redundant array of independent disks, Patterson, Gibson and Katz, 1988) combines several physical disks into one logical disk, *striping* data across them for throughput and adding *redundancy* (mirroring or parity) for reliability. Its levels are standard combinations:
+
+#table(columns: (auto, auto, auto, auto),
+  [*Level*], [*Layout*], [*Min disks*], [*Survives*],
+  [0], [striping, no redundancy], [2], [no failure],
+  [1], [mirroring], [2], [1 disk],
+  [2], [bit striping plus Hamming ECC], [—], [1 disk],
+  [3], [bit/byte striping, one parity disk], [3], [1 disk],
+  [4], [block striping, one parity disk], [3], [1 disk],
+  [5], [block striping, distributed parity], [3], [1 disk],
+  [6], [block striping, two independent parities], [4], [2 disks])
+
+*RAID 0* stripes blocks round-robin across the disks, so a large transfer uses all of them in parallel and capacity and bandwidth both scale with the number of disks. There is no redundancy: one failed disk loses the whole array.
+
+*RAID 1* mirrors every block on two disks. A read can be served by either copy, choosing the one with the smaller seek plus rotation; a write must update both, but in parallel, so the write completes at the speed of the slower disk. Capacity is halved, and recovery from one failure is a simple copy.
+
+*RAID 2* stripes at the bit level across many disks and stores a Hamming code on extra disks, which can correct a single-bit error and detect a double-bit error. It requires synchronized rotation and is obsolete: disks already detect most errors, and the ECC costs too many disks. *RAID 3* is bit or byte interleaved with a single parity disk: the parity of the data bits in the same position is the XOR of those bits, so the array can rebuild one lost disk. It suits long sequential transfers and performs badly on small random ones.
+
+*RAID 4* stripes at the block level with one dedicated parity disk. The parity of each stripe is the XOR of its data blocks; a lost block is recovered by XORing the survivors with the parity. Every write to a data block also updates the parity block, and a small write costs four I/Os (read old data, read old parity, write new data, write new parity). The single parity disk is also a bottleneck.
+
+*RAID 5* removes that bottleneck by rotating the parity block around the disks: for an $n$-disk array, stripe $i$ keeps its parity on disk $i mod n$. Capacity is $(n-1)/n$, one disk may fail, and reads are spread over all disks. The small-write penalty remains, and a crash in the middle of updating data and parity leaves them inconsistent (the *write hole*), which battery-backed cache or journaling mitigates. *RAID 6* adds a second, independent parity block per stripe (the P and Q of a Reed-Solomon code), so two disks may fail; the cost is two parity disks and more computation.
+
+The levels can be nested. *RAID 10* (1+0) is a stripe over mirror pairs: it needs at least four disks, gives the best random-write performance among redundant layouts, and loses only the pair containing a failed disk. *RAID 01* (0+1) mirrors a striped set, which sounds symmetric but rebuilds worse: losing one disk invalidates a whole stripe half. *RAID 50* stripes over RAID 5 groups, needing at least six disks: it gives RAID 5's capacity efficiency with more parallelism. In every case the array is not a backup: parity protects against a disk failure, not against deletion, corruption or a controller that writes garbage to several disks.
+
+I/O software hides a zoo of devices behind a small set of abstractions. A controller exposes registers; PIO, interrupts and DMA move the data with decreasing CPU involvement; a layered driver stack turns `read` and `write` into register writes and interrupt handling; buffers and caches decouple speeds and absorb bursts. On top of that, disks are made faster and safer by scheduling and by RAID, and the same abstractions carry over to network and user-space devices.
