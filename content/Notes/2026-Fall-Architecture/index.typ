@@ -825,3 +825,95 @@ Measurements show TRIM works for *sequential* ranges, where whole blocks become 
 Every drive reserves spare capacity. The decimal-to-binary gap already hides 7.4% (1 GiB is 1.0737 GB), and vendors add 0–28% more. The *over-provisioning* ratio is (total capacity − user capacity) / user capacity. Hidden blocks are what keep GC cheap: they lower write amplification, raise write bandwidth, and — because GC runs less — extend the drive's endurance.
 
 The whole design follows from one asymmetry: the host writes in place, but flash programs in pages and erases in blocks. Mapping, GC, TRIM and over-provisioning are the machinery that reconciles the two.
+
+== SSD Architecture and Host Interface
+
+The FTL sees the SSD as a set of flash resources that can work at the same time. A _channel_ is a memory bus driven by a flash controller; several flash packages, or *ways*, hang off one channel; a package contains several *dies*; a die is divided into *planes*. The host interface and the embedded processor sit at the top, and the processor runs the FTL, buffer management and I/O scheduling.
+
+#figure(image("imgs/ssd-parallelism.png", width: 58%), caption: [Channels are independent buses; the packages on one channel are ways.])
+
+Parallelism exists at four levels, from coarsest to finest:
++ *Channel striping*: different requests are sent to different channels, each with its own bus.
++ *Way pipelining*: requests on one channel go to different packages. They share the bus, so transfers cannot overlap, but the slow internal array operations of different packages can.
++ *Die interleaving*: a request to one package is spread over its dies, which have separate registers and array cores.
++ *Plane sharing* (multi-plane operation): one command operates on two planes at once, sharing wordlines.
+
+Vendors name these differently (bank interleaving, package interleaving, multi-plane mode), so what matters is the level of the resource being used in parallel. The layout provides the parallelism; the software has to allocate pages and order requests to use it.
+
+=== Page allocation
+
+The FTL chooses a physical page when the host writes one, and the allocation order decides which levels consecutive writes use. The notation names the levels in the order the allocator walks them: *CWDP* is channel-first (channel striping), then way (way pipelining), then die (die interleaving), then plane; *WCPD* is way-first, *DPCW* die-first and *PDCW* plane-first. Each first letter allows six permutations of the other three, for 24 orders in all.
+
+#table(
+  columns: 3,
+  align: (left, left, left),
+  [*Order*], [*First resource*], [*Parallelism*],
+  [CWDP], [channel], [channel striping],
+  [WCPD], [way], [way pipelining],
+  [DPCW], [die], [die interleaving],
+  [PDCW], [plane], [plane sharing],
+)
+
+The choice is a trade-off. With a 200 µs legacy page and a 240 µs two-page plane-sharing command, channel-first returns the first page sooner, while plane-first pays 240 µs for two pages and so gets a better rate. Which wins depends on the access pattern and on whether the host has enough outstanding requests to keep several resources busy.
+
+=== Evaluation
+
+A simulator with 8 channels × 8 packages (64 packages, dual-die), page-level mapping and greedy GC compares allocation orders on file-server, web, SQL and transaction traces:
+- way-first and flash-level-first orders give higher IOPS, while channel-first gives shorter latencies;
+- no order wins everywhere, since the best order depends on the request stream;
+- average channel utilization is only 43.1%, and about 80% of total execution time is idle or waiting on bus contention, bus activation, flash-cell activation and flash-level conflicts.
+
+The hardware supplies the parallelism, but a request stream that does not line up with it leaves most of the SSD idle. The scheduler, not only the allocator, must see the physical layout.
+
+=== Host interfaces
+
+SATA and SAS expose a single queue with tens of entries (NCQ has 32). *NVMe* instead provides many queues with many entries—up to 64K queues and 64K entries each—placed in host DRAM, typically one submission/completion queue pair per core, process or thread. Each pair is a circular *Submission Queue* and *Completion Queue* with head and tail pointers. The host enqueues by advancing the SQ tail; the device dequeues by advancing the SQ head and posts completions to the CQ, whose tail it advances. The device needs to keep only the head/tail values, not a copy of the queue.
+
+NVMe also uses doorbell registers (DB-write) so that submitting a command needs no register read (one read costs about 2000 CPU cycles), message-signaled interrupts to steer completions to a chosen core, and per-queue doorbells to remove synchronization locks.
+
+Interfaces differ in where the protocol lives. In an *H-type* interface (SATA, UFS, eMMC) a dedicated host controller has its own buffer, so the data is copied through host DRAM, the controller buffer and device DRAM. In an *S-type* interface (NVMe) the driver submits commands to a device controller that DMAs directly to and from host DRAM through physical region pages (PRPs). In an *Open-Channel SSD* the device exposes raw NAND and no FTL, so the host implements the FTL (LightNVM/pblk) and controls physical placement itself.
+
+=== Case study: PAQ
+
+The conventional host interface layer schedules requests on logical addresses. The FTL translates them to physical addresses and knows about channel, die and plane conflicts, but the scheduler above it does not. *Physically Addressed Queuing (PAQ)* moves queue and buffer management (QBM) out of the host interface layer and below the FTL, so that the scheduler can see physical addresses. It then
+- *clumps* requests that do not conflict, and
+- *plane-packs* requests mapping to the same package into multi-plane commands at runtime.
+
+PAQ raises read bandwidth by about 45% on a mostly-random web trace and by up to 1.41× overall when both techniques are used. Gains are workload-dependent, and the combined scheme never slows a workload down.
+
+== Redundant Arrays of Inexpensive Disks
+
+Single devices fail and stay small. RAID combines several disks into one transparent disk: externally it reads and writes blocks as usual, internally a controller (CPU, RAM, non-volatile cache) maps blocks, checks parity and recovers from failures. Because disks fail mechanically and flash can fail silently, redundancy covers both.
+
+In *RAID 0* (striping), consecutive blocks are laid out across $N$ disks: the disk is $"logical block" mod N$ and the offset is $"logical block" div N$. A large request is spread over all disks, so both sequential and random throughput scale with $N$, capacity is $N$ disks, and there is no redundancy. The *chunk size* (typically 64 KB) trades parallelism against locality: small chunks spread one request over more disks, while large chunks keep more of it on a single disk.
+
+*RAID 1* mirrors every block on two disks. Capacity is $N\/2$, and one disk can fail. Reads may use either copy, so random reads reach $N R$, while writes must update both copies and reach only $(N\/2) R$. A mirrored write is not atomic across disks: a crash can leave one copy new and the other old. Controllers therefore keep a battery-backed write-ahead log of pending writes and replay it after a crash. *RAID 0+1* stripes an array and then mirrors it; *RAID 1+0* mirrors first and then stripes the mirrors. Both combine striping and mirroring, but $0+1$ loses the array if both stripes lose a disk, while $1+0$ survives one failure per mirror pair.
+
+*RAID 4* adds one parity disk holding the XOR of the data blocks in each stripe. Capacity is $N-1$, and one disk failure is tolerated. A write must update parity. The efficient *subtractive* update reads the old parity and old data and computes $P_"new" = C_"old" xor C_"new" xor P_"old"$; every write still touches the parity disk, which serializes random writes and limits them to $R\/2$.
+
+*RAID 5* rotates the parity blocks over all $N$ disks, spreading the parity writes. Random reads use all disks ($N R$), and a random write consists of two reads and two writes, giving $(N\/4) R$. Capacity and reliability are the same as RAID 4. *RAID 6* stores two parity blocks per stripe, usually with a Reed–Solomon code; it survives any two disk failures and loses capacity $N-2$, at a higher write cost.
+
+#figure(image("imgs/raid5.png", width: 88%), caption: [RAID 5 rotates parity across all disks; the lower table shows the XOR that defines each parity block.])
+
+#figure(
+  table(columns: 5, align: center,
+    [*RAID*], [*0*], [*1*], [*4*], [*5*],
+    [Capacity], [$N$], [$N\/2$], [$N-1$], [$N-1$],
+    [Tolerated failures], [0], [1], [1], [1],
+    [Sequential read], [$N S$], [$(N\/2) S$], [$(N-1) S$], [$(N-1) S$],
+    [Sequential write], [$N S$], [$(N\/2) S$], [$(N-1) S$], [$(N-1) S$],
+    [Random read], [$N R$], [$N R$], [$(N-1) R$], [$N R$],
+    [Random write], [$N R$], [$(N\/2) R$], [$R\/2$], [$(N\/4) R$],
+    [Read latency], [$D$], [$D$], [$D$], [$D$],
+    [Write latency], [$D$], [$D$], [$2 D$], [$2 D$],
+  ),
+  caption: [Throughput and latency of RAID levels. $S$ and $R$ are one disk's sequential and random rates, and $D$ is its access latency.],
+)
+
+RAID 0 gives the most capacity and performance, RAID 1 or 6 the most recovery, and RAID 5 the usual balance. A *hot spare* is an idle disk that is rebuilt automatically after a failure. RAID can be implemented in hardware (faster and more reliable, but hard to migrate to another controller) or in software (cheaper and portable, but slower and weaker, because of the consistent-update problem).
+
+=== Case study: ScalaAFA
+
+An all-flash array (AFA) stripes over SSDs and must keep up with the flash: SATA SSDs at 500 MB/s have given way to PCIe 5 SSDs at 13 GB/s. The common two-phase design first replicates writes (RAID 10) to acknowledge the host quickly, then converts them into parity stripes (RAID 5/6) in the background. Measurements with mdraid show the costs: one thread reaches only 36.9% of array bandwidth, the storage software stack and lock-based synchronization dominate, and during conversion parity generation causes large background I/O and write bandwidth drops by up to 88.5% (host–SSD communication overhead of 13.7×). Persisting the mapping table and flushing replicas add further write amplification.
+
+*ScalaAFA* attacks each cost. It moves the array engine to user space (SPDK) with lock-free message passing, assigns disjoint SSD address ranges to threads so no locks are needed, places replicas so that a stripe's parity can be computed in place by the SSD's built-in XOR engine, stores mapping-table slices in the SSD OOB area for crash consistency, and keeps transient replicas in the SLC buffer instead of flushing them to shorter-lived MLC blocks. It reports 2.5× bandwidth, 52.7% lower average latency, near-ideal performance with only one or two threads (a thread:SSD ratio of 1:3) for 4+1 and 6+1 arrays, a 2.8× shorter macrobenchmark, 41.4% more RocksDB throughput and 38.6% less data on MLC blocks.

@@ -460,7 +460,7 @@ The key is that suppose the output is $(m^*, sigma^*)$, then $A$ comes up with $
 
 *Definition 7.5. (Elliptic Curve)* An *elliptic curve* is a set of points $(x,y)$ satisfying $y^2 = x^3 + a x + b$, plus a point at infinity. The points form an abelian group under a geometric addition law. The elliptic curve group on $FF_q$ is denoted as $E(FF_q)$. A theorem of Hasse states that $abs(E(FF_q)) = q + 1 - t$, where $abs(t) <= 2 sqrt(q)$.
 
-*Proposition 7.6. (Bilinear Map / Pairing)* There exists two elliptic curves $G, G_T$ of prime order $p$ and a map $e: G times G -> G_T$ s.t. $e(g^x, g^y) = g_T^(x y)$. An _assymmetric_ pairing uses two isomorphic groups $G_1,G_2$ and $e:G_1 times G_2 -> G_T$ instead. It is required that $e(a^x, b^y) = (e(a,b))^(x y)$. It is also required that $e(g_1,g_2) != 1$.
+*Proposition 7.6. (Bilinear Map / Pairing)* There exists two elliptic curves $G, G_T$ of prime order $p$ and a map $e: G times G -> G_T$ s.t. $e(g^x, g^y) = g_T^(x y)$. An _asymmetric_ pairing uses two isomorphic groups $G_1,G_2$ and $e:G_1 times G_2 -> G_T$ instead. It is required that $e(a^x, b^y) = (e(a,b))^(x y)$. It is also required that $e(g_1,g_2) != 1$.
 
 This implies that DDH doesn't hold on elliptic curves. However, cryptographers are dumb and they are unable to find a similar "trilinear map" that distinguishes $(g,g^x,g^y,g^z, g^(x y z))$ and $(g,g^x,g^y,g^z, g^r)$. So this is used as an assumption (one can see that it implies CDH).
 
@@ -945,7 +945,7 @@ This fits the definition of RE. While $f in cal("NC")^1$, $hat(f) in cal("NC")^0
 
 *Proposition 12.3.* For all modular branching program $f$, $exists hat(f)$ that is an RE of $f$, s.t. $hat(f) in cal("NC")^0$.
 
-_Proof._ To evaluate $f$, it suffices to evaluate a determinant of polynomial size. (Recall that for a nilpotent matrix $A$, $(I - A)^{-1} = sum A^i$, thus we would like to compute an entry of the adjoint matrix.)
+_Proof._ To evaluate $f$, it suffices to evaluate a determinant of polynomial size. (Recall that for a nilpotent matrix $A$, $(I - A)^(-1) = sum A^i$, thus we would like to compute an entry of the adjoint matrix.)
 
 Let $M = I - A$. We randomize $M$ by taking the product of it with two matrices of determinant 1: 
 
@@ -973,7 +973,7 @@ The table is sent to the evaluator in a random order. The evaluator holds the co
 
 A simpler way to do this is to use *colorful bits*. For instance, Let $c_1,c_2$ be the LSBs of $L_(u,a)$ and $L_(v,b)$. Then we can permute the tables in a way that the correct row is always $ T_(c_1,c_2) = Enc((L_(u,a), L_(v,b)), L_(w,g(a,b))). $ 
 
-This can be done since $a mapsto c_1$, $b mapsto c_2$ is one-by-one. 
+This can be done since $a mapsto c_1$, $b mapsto c_2$ is one-to-one. 
 
 Security: The garbler receives nothing. The evaluator's view consists of $T$, labels obtained through OT, and the output decoding information $Enc(L, 0\/1)$. *Notice that it only knows one label per each wire.* The simulator chooses a random label for each input wire.
 
@@ -998,3 +998,89 @@ We first define *half-gate* to be an AND-gate, one of whose wires is known by on
 The evaluator then combines the two halves.
 
 *BMR Protocol.* We consider MPC, where there is one evaluator and multiple garblers. The garblers generate the garbled tables using some MPC protocol, then reveal the results. Then they reveal the garbled tables to the evaluator.
+
+== lec13
+
+*Definition 13.1. (2-party Homomorphic Secret Sharing)* The idea is to compute the secret sharing $[f(x)]$ from $[x]$, without any communication.
+
+*Distributed Discrete Log.* Given $[g^x] = (g^r, g^(r+x))$ where $x in {0,1}$. The two parties would like share $[x]$. A scheme is to sample $(g^(p i + k))$ where $p$ is an adequate polynomial and $k in ZZ_p$ is random. The two parties can find the distances from their shares to the next member in this set (which w.h.p. is the same point). The distance becomes a share.
+
+This doesn't work when $x$ is large.
+
+*Example 13.2. (Paillier Encryption)* Take $N = p' q' = (2p + 1)(2q + 1)$, where $p,q,p',q'$ are odd primes. We have $ QQ RR_(N^2) tilde.eq ZZ_N times ZZ_(p q). $ 
+
+More accurately, $QQ RR_(N^2)$ can be factored into 2 groups $QQ RR_(N^2) = HH FF$:
+- $FF = {(1+N)^i}$: here discrete log is easy.
+- $HH = {a^(2N) : a in ZZ*_(N^2)}$: called the hard group. $abs(HH) = p q$. 
+
+A coset $g FF = {g (1+N)^i}$ one-to-one corresponds to $g mod N$. Suppose $C_0,C_1$ are in the same coset. When $C = a + b N$, we have $ C / a = 1 + b a^(-1) N equiv (1+N)^(b a^(-1)) (mod N^2). $ Thus each party can compute locally $b a^(-1)$ which forms a share of $x$, suppose $C_1 = C_0 (1+N)^x$. This operation is coined $sans("DDLog")$.
+
+The encryption is $ Enc(k, m) = (h, h^k (1+N)^m). $
+During encryption neither party knows $k$. They can take the public key $g,g^k$ to the random $r$th power.
+
+Notice that when $Enc(k,x) = (A,B)$ is the ciphertext, $B A^(-k) = (1+N)^x$. Assume that the two parties share $[y],[k y]$. Let $[T] = B^([y]) A^(-[k y])$. One can see that $T = (1+N)^(x y)$, so we can get $[x y]$ from $[T]$. Here $[x y]$ is in $ZZ_N$ while the original shares are in $ZZ$. We need to _lift_ them back to $ZZ$ since in general $B^N != 1$. This is performed by adding an identical random number to both shares.
+
+The roles of $x,y$ are asymmetric. $x$ comes from input, while $y$ was computed in the past. We would also like to share $[k x y]$ for future use (like the way $[k y]$ has been used). This can be done using $Enc(k, k x)$. Notice that $(g^r (1+N)^(-x), (g^k)^r)$ decrypts to $k x$.
+
+Therefore, we are able to compute addition, and multiplications between a computed value and an input whose ciphertext is known by the parties. *This implies that we can compute a branching program without communication.* 
+
+*Example 13.3. (LWE-based HSS)* Here $x in ZZ_p$, $s k = bold(s)$, encryption is 
+
+$ Enc(bold(s), x) = (bold(a), chevron.l bold(a), bold(s) chevron.r + e + floor(x (q / p)) mod q) = (bold(a), bold(b)). $
+
+The decryption relation is $bold(b) - chevron.l bold(a),bold(s) chevron.r = floor(x (q/p)) + e$. 
+
+When the parties have $[y (1,bold(s))]$, they can compute $ [T] = bold(b) [y] - chevron.l bold(a), [y bold(s)] chevron.r, $
+which is $[e y + x y (q/p)]. $ 
+
+Suppose the two parties hold $r$ and $r + x y (q/p) + epsilon$, where $epsilon << q/p$, $r$ is random. Both party rounds down to the closest multiple of $q/p$, w.h.p. the results are correct shares.
+
+The problem is that after rounding the result is in $ZZ_p$ instead of $ZZ_q$. Suppose the parties hold $[m]_p$, where $m << p$. Actually, they can simply interpret their shares as members in $ZZ$. The reason is that when the shares are uniformly distributed in $ZZ_p$, their difference is $m$ for except $O(m)$ possibilities.
+
+*Example 13.4. (Vector Oblivious Linear Function Evaluation)* Suppose Alice and Bob hold two vectors $bold(x),bold(y) in ZZ^m$. They would like to compute their inner product. 
+
+Let $G = QQ RR_(N^2)$. There is a natural bilinear mapping $G^d times ZZ^d -> G$, $((g_i),(k_i)) mapsto product_i g_i^(k_i)$. 
+
+The following diagram commutes:
+
+#image("imgs/vole.png")
+
+Here $R = ZZ_(abs(G))$ acts on $G$ as scalar product $mu$. $phi_g : R tilde.eq G$ maps $k$ to $g^k$, where $g$ is a generator of $HH$. The parties use a $sans("crs")$ $Phi_g (bold(k)) = g^(bold(k))$, where $bold(k) in R^d$ is a random secret.
+
+We let Bob sample a random element $t in R$. The current goal is to compute $chevron.l Phi_g (t bold(k)), bold(x) chevron.r$. There are two ways to do that:
++ Alice receives $g^(t bold(k))$ from Bob and computes $chevron.l dot.c, bold(x) chevron.r$. 
++ Bob receives $chevron.l g^(bold(k)), bold(x) chevron.r$ and compute $mu(t, dot.c)$. 
+
+To compute a share $g^(chevron.l bold(x),bold(y) chevron.r)$ instead, Alice receives $g^(t bold(k)) (1+N)^(bold(y))$ and the quotient they compute is exactly $(1+N)^(chevron.l bold(x),bold(y) chevron.r)$. So they can simply compute $sans("DDLog")$.
+
+Notice that we let $d = m+1$ and add an extra $r$ (random) to $bold(x)$, add an extra 0 to $bold(y)$ so that both messages are secure. #tufted.margin-note[Alice is statistically secure while Bob is secure under certain computational assumption.]
+
+Total computation: Alice sends 1 group element to Bob; Bob sends $(m+1)$ group elements to Alice.\
+
+In general, if we would like to compute the product of two matrices of shapes $ell times m$ and $m times d$ (or equivalently, the pairwise inner products between $ell$ vectors and $d$ vectors), Alice sends $ell$ elements while Bob sends $d (m+1)$ elements. For instance, when computing the scalar product of a vector of length $n$, we can reshape it into an $ell times m$ matrix and compute the product of it and and $y I_m$. The total communication is $ell + m (m+1)$. When $ell = n^(2/3), m = n^(1/3)$ this takes optimal value $O(n^(2/3))$. 
+
+*Example 13.5 (Succint VOLE in Garbled Circuit)* Suppose that the garbler holds $y$ while the evaluator holds $X$. They can build a share $[X y]$ using the method above. Specifically, $L = K + y X$ where $L$ are the labels. However, this is unlike the actual case, where $X$ is determined online while the wire keys are supposed to be determined by the garblers in advance. So we would like to determine $y,K$ offline.
+
+The garbler will sample $bold(w), bold(r), bold(t)$. It computes $K = sans("DDLog")(g^(bold(r) bold(t)^top))$ (this meets our goal).
+
+Now the parties use the previous HSS to share $[X bold(w)]$. Suppose the garbler holds $bold(r)'$. It sends $bold(r)' - bold(r)$ to the evaluator, who now possesses $bold(r) + X bold(w)$. The evaluator then receives $g^(bold(t))$, then computes $g^(bold(r) bold(t)^top + X bold(w) bold(t)^top)$. Finally, the garbler sends $g^(bold(w) bold(t)^top + y I)$ allowing the evaluator to recover $g^(bold(r) bold(t)^top - y X)$.
+
+*Example 13.6. (MPC with Sublinear Communication)* Recall that $cal("NC")^1$ can be reduced to branching programs, which can be computed without communication.
+
+We can divide a boolean circuit into separate levels, each level of depth $Theta(log lambda)$. In between levels it is required to transfer additive shares to encryption. The totol communication is roughly $O(abs(C) / (log lambda))$.
+
+*BGG+ Encoding of $x$.* The encoding is 
+$ Enc(A,x) = bold(s)^top (A + x G) + e, $
+where $G$ is the gadget matrix. 
+
+Suppose $Enc(A_x, x)$ and $Enc(A_y, y)$ are given. Addition is simple: $A_(x + y) = A_x + A_y$. 
+Given $bold(c)_x^top approx bold(s)^top (A_x + x G)$, $y bold(c)_x^top approx bold(s)^top (y A_x + x y G)$. Let $R = G^(-1) (-A_x)$, $G R = -A_x$. Then $ bold(c)_y^top R approx bold(s)^top (A_y + y G) R = bold(s)^top (A_y R - y A_x). $
+Hence $ y bold(c)_x^top + bold(c)_y^top R approx bold(s)^top (A_y R + x y G), $
+and $ A_(x y) = A_y G^(-1) (-A_x), bold(c)_(x y)^top = y bold(c)_x^top + bold(c)_y^top G^(-1) (A_x) $
+would suffice.
+
+This encoding brings several benefits. For a given circuit, each $A$ can be generated without knowledge of the input, so it is possible to generate the "decipher matrix" in advance.
+
+*Example 13.7. (Constrained PRF)* Suppose $f in cal("NC")^1$. We would like to construct a PRF family with a $sans("msk")$. A holder of the $sans("msk")$ can generate a _constrained key_ $k_f$ s.t. the procedure $op("ev")(k_f, x) = F(sans("msk"), x)$ if $f(x) = 0$ while the other evaluations are still pseudorandom.
+
+We generate two shares of $[f Delta]$, that corresponds respectively to $k_f$ and $sans("msk")$. Under a universal HSS evaluation $op("ev")(f, x) Delta$ the two shares become $V_x + f(x) Delta, V_x$. $V_x$ is defined to be the PRF.
