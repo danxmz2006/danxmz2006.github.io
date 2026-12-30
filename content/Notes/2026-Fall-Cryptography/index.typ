@@ -742,8 +742,9 @@ where $H in chevron.l H_i chevron.r$, $T$ are random.
 $f(a) = y$ is equivalent to $ f(X) - y = (X-a) q(X), $
 where $a$ is given by the verifier and $y,q$ are provided by the prover. This product can be verified in the similar manner as before, using a bilinear pairing. In the $sans("crs")$ we construct a homomorphism from polynomials to the group.
 
-*(Arithmetic) Circuit Commitment.* Let $bold(u)$ be the assignments to 
-
+*(Arithmetic) Circuit Commitment.* We can encode the wires using polynomials. For instance, for $and$ gates we require that 
+$ product_(i in S)(X-i) divides (W(a(X)) W(b(X)) - W(c(X))). $
+$a,b,c$ are known polynomials that represents the inputs and outputs of the gates.
 
 == lec10 
 
@@ -1039,7 +1040,7 @@ The problem is that after rounding the result is in $ZZ_p$ instead of $ZZ_q$. Su
 
 *Example 13.4. (Vector Oblivious Linear Function Evaluation)* Suppose Alice and Bob hold two vectors $bold(x),bold(y) in ZZ^m$. They would like to compute their inner product. 
 
-Let $G = QQ RR_(N^2)$. There is a natural bilinear mapping $G^d times ZZ^d -> G$, $((g_i),(k_i)) mapsto product_i g_i^(k_i)$. 
+Let $G = QQ RR_(N^2)$. There is a natural bilinear mapp $G^d times ZZ^d -> G$, $((g_i),(k_i)) mapsto product_i g_i^(k_i)$. 
 
 The following diagram commutes:
 
@@ -1084,3 +1085,88 @@ This encoding brings several benefits. For a given circuit, each $A$ can be gene
 *Example 13.7. (Constrained PRF)* Suppose $f in cal("NC")^1$. We would like to construct a PRF family with a $sans("msk")$. A holder of the $sans("msk")$ can generate a _constrained key_ $k_f$ s.t. the procedure $op("ev")(k_f, x) = F(sans("msk"), x)$ if $f(x) = 0$ while the other evaluations are still pseudorandom.
 
 We generate two shares of $[f Delta]$, that corresponds respectively to $k_f$ and $sans("msk")$. Under a universal HSS evaluation $op("ev")(f, x) Delta$ the two shares become $V_x + f(x) Delta, V_x$. $V_x$ is defined to be the PRF.
+
+== lec14
+
+*Definition 14.1. (Private Simultaneous Messages)* Two parties Alice (with $x$) and Bob (with $y$) would like to compute $f(x,y)$. To do that, each of them computes a value based on the input and sends it to a common 
+referee, who can compute $f(x,y)$ based on the messages it receives. It can learn nothing else except $f(x,y)$. Alice and Bob can read from a common random tape.
+
+PSM can be extended to $n$ parties.
+
+*Example 14.2.* Suppose $x in {0,1}^n$, $y : {0,1}^n->{0,1}$. Let $F_(-r) (z) = F(z-r)$. Let $r in {0,1}^n$, $R : {0,1}^n->{0,1}$ be random. Let Alice, Bob send $R(x+r)$, $y_(-r)$ respectively. Then 
+$ y(x) = (R + y_(-r))(x + r) - R(x+r). $
+Correctness and security are proved easily.
+
+*Definition 14.3. (Private Information Retrieval)* Consider the server-client model. The client would like to query the data at index $i in [N]$, without revealing $i$.
+
+This is impossible with a single database. Instead we consider multiple databases without collusion.
+
+A naive way is to use two servers and send $bold(v), bold(v) + e_i$. On receiving $bold(v)$ the corresponding server responds with $chevron.l bold(v), D chevron.r$. Here $bold(v) in {0,1}^N$. 
+
+We can also view $D$ as a bilinear function $bold(v),bold(w) mapsto chevron.l bold(v), D bold(w) chevron.r$, where each vector is of length $sqrt(N)$. On input $bold(v)$, the server replies with $bold(v)^top D$. Both the query and the response is of size $O(sqrt(N))$.
+
+*Example 14.4. (CGKS Protocol)* We can generalize this idea and view $D$ as a $d$-linear map $V^(times.o d) -> bb(k)$, where $dim(V) := ell = N^(1/d)$. The client will send $bold(v)_1 times.o bold(v)_2 times.o dots.c times.o bold(v)_d$ (since there will be randomization, we will use $2^d$ servers). The server will 
+respond with $D(bold(v)_1 times.o dots.c times.o bold(v)_d)$, and the client takes the linear combination of the results. 
+
+We can reduce the number of servers. The reason is that each $bold(v)_i$ only has two possiblities, depending on whether add $e_i$ or not. Hence we can divide ${0,1}^d$ into several subsets and let each server handle one subset. Each subset is determined by a vector in ${0,1}^d$. The representatives are called the *covering code*. 
+For example, when $d = 3$ we can let ${0 0 0, 0 0 1, 0 1 0, 1 0 0}$ and ${1 1 1, 0 1 1, 1 1 0, 1 0 1}$ be the two subsets.
+
+*Example 14.5. (BIKK 14)* TL;DR: A 2-party PSM with $O(2^(n/2))$ bit communication. 
+
+Suppose Alice has $x in [N]$, Bob has $y in [N]$, $f: [N^2] -> {0,1}$. Let $x = (x_H, x_L)$, $y = (y_H, y_L) in [sqrt(N)] times [sqrt(N)]$, $f = [sqrt(N)]^4 -> {0,1}$. Define $F: ({0,1}^(sqrt(N)))^4 -> {0,1}$ be the 4-linear extension of $f$, i.e.
+$ F(e_(x_H), e_(x_L), e_(y_H), e_(y_L)) = f(x,y). $
+
+Let $r,s in {0,1}^N$ belong to Alice and Bob respectively. We have 
+
+$ F(e_(x_H) plus.o r_H, e_(x_L) plus.o r_L, e_(y_H) plus.o s_H, e_(y_L) plus.o s_L) = f(x,y) + dots.c $
+
+that consists of 16 terms, one of which is $f(x,y)$. The other 15 terms can be catagorized into 4 types: 
++ Shared. Both Alice and Bob know its value.
++ Known by either Alice or Bob.
++ Can be reduced to a function of $x_H \/ x_L \/ y_H \/ y_L$, which takes $O(sqrt(N))$ bits of communication using our previous protocol.
+
+The overall communication is $O(sqrt(N))$.
+
+*Definition 14.6. (Matching Vectors)* Let $bold(u)_([N]), bold(v)_([N])$ be vectors of length $ell$ that satisfy $chevron.l bold(u)_i,bold(v)_i chevron.r = 0$, $chevron.l bold(u)_i, bold(v)_j chevron.r$ are in some small non-zero set $S$. The goal is to minimize $ell$.
+
+It can be proven (using some linear algebraic argument) that when the vectors are in some field, $ell = N^(Omega_S (1))$.
+
+Instead, the vectors are in $ZZ_(p q) = ZZ_6$. $abs(S) = 3$. Such vectors exists with $ell = 2^(O(sqrt(log N log log N)))$. 
+
+*Example 14.6. ($2^(O(sqrt(log N log log N)))$ PIR)* The client sends $bold(r) + alpha bold(u)_i$ ($bold(r)$ is random while $alpha$ is fixed). It receives 
+
+$ sum_j D[j] g^(chevron.l bold(r) + alpha bold(u)_i, bold(v)_j chevron.r) &= sum_(s in S) sum_(chevron.l bold(u)_i, bold(v)_j chevron.r = s) D[j] g^(chevron.l bold(r), bold(v)_j chevron.r) g^(alpha s) \
+&= D[i] g^(chevron.l bold(r), bold(v)_i chevron.r) + C_1 g^(alpha S_1) + C_2 g^(alpha S_2) + C_3 g^(alpha S_3). $ 
+
+The client chooses 4 different $alpha$'s to solve $D[i]$. $g$ lies in some field and has order $m = 6$.
+
+*2 queries.* The client sends $(bold(r) + alpha bold(u)_i) mod 2$. The server replies $ sum_j D[j] g^(chevron.l bold(r) + alpha bold(u)_i, bold(v)_j chevron.r) mod 3, sum_j D[j] g^(chevron.l bold(r) + alpha bold(u)_i, bold(v)_j chevron.r) bold(v)_j mod 3. $
+(Here $g$ has order $2$ instead.) Now the client learns $C_i, C_i s_i$ in a single query, hence 2 queries suffice.
+
+*Definition 14.7. (Conditional Disclosure of Secret)* The servers are now modeled as Alice and Bob, who have shared randomness. They are given $x,y$ respectively, and each sends to a _referee_ a message. The referee knows $x,y$. It is required that 
+- when $f(x,y) = 1$, the referee can recover a secret $s$;
+- when $f(x,y) = 0$, the referee's messages reveal no information about $s$. Here $f$ is a given predicate.
+
+*Example 14.8.* View $y$ as a bilinear map $D in {0,1}^N$, $D(e_(x_H) times.o e_(x_L)) = f(x,y)$. Alice sends $s e_(x_H) + bold(r)_H$, $s e_(x_L) + bold(r)_L$ to the referee, who expands 
+$ (s e_(x_H) + bold(r)_H)^top D (s e_(x_L) + bold(r)_L) $
+into 4 terms, 1 of which is the target while the others can be computed using a PSM protocol.
+
+CDS can also be contructed using ideas of PIR. Represent $f(x,y)$ as $D[i]$ where Alice holds $D$ and Bob holds $i$. Let the queries of 2-message PIR be $bold(r)$ and $bold(r) + s bold(u)_i$. One can construct a function $A$ s.t. 
+$ chevron.l A(D, bold(r) + s bold(u)_i), bold(v)_i chevron.r - chevron.l A(D, bold(r)), bold(v)_i chevron.r = s D[i]. $
+Bob sends $bold(r) + s bold(u)_i$ to the referee so that it can compute the first term. The second term is a inner product that can be computed using PSM.
+
+CDS can be viewed as a _general secret sharing_. In a general secret sharing, the secret is revealed when the variables $x,y,dots.c$ satisfy $f(x,y,dots.c) = 1$.
+
+*Evolving Secret Sharing.* Similar to Shamir secret sharing, but the number of receivers is unbounded. 
+
+We will be working in $FF_2 [[X]]$. Let $C : NN -> {0,1}^*$ be any prefix-free code, 
+$ alpha_i (X) = sum_j C(i)_j X^j, abs(C(i)) = O(log i). $
+The dealer samples $R_i (X) in FF_2 [[X]] (0 <= i <= k-2)$ and let 
+$ F(Y) = sum_(i=0)^(k-2) R_i (X) Y^i + s Y^(k-1) in FF_2 [[X]][Y]. $
+Here $k$ is the threshold and $R_i$ are sampled *online*. When $P_i$ arrives, let $L_i = (k-1)(abs(C(i)) - 1) + 1$ and 
+$ sigma_i = F(alpha_i (X)) (mod X^(L_i)). $
+Given $alpha_([k])$, Lagrange's interpolation gives us 
+$ s = sum_(i=1)^k F(alpha_i) / (product_(j != i) (alpha_i - alpha_j)) in FF_2 ((X)). $
+Notice that $nu_X (alpha_i - alpha_j) <= abs(C(i)) - 1$, so we can recover $s$ by replacing $F(alpha_i)$ with $sigma_i$. 
+
+*Privacy.* Consider $F(Y)$ and $F(Y) + product_(i=1)^(k-1) (Y-alpha_i)$. They are both uniformly random, their shares are the same, and they share different secrets (notice the $Y^(k-1)$ term).
